@@ -44,8 +44,10 @@ them (`Restart` on the Engine tab, or the tray menu).
 The **Telegram** tab runs the bundled [Flowseal
 tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) MTProto WebSocket proxy:
 
-- `Start`, `Stop` and `Restart` manage a Python process launched from the
-  vendored package, with its output shown in a live log card;
+- `Start`, `Stop` и `Restart` manage a Python process launched from the
+  vendored package, with its output shown in a live log card. A proxy that is
+  already running (for example after an app restart or a crash) is detected by
+  its `/proc` command line and adopted, so `Stop` and `Restart` keep working;
 - the **Connection** card edits host, port, secret and the optional Fake TLS
   domain. Settings are stored in
   `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf`; `Regenerate secret` creates a new
@@ -266,15 +268,20 @@ GPUI, so it is slow).
 
 ## Layout
 
-- `src/main.rs` — the GPUI window, the sidebar/tab layout, the engine settings,
-  strategies, hosts, Telegram and settings pages, and the auto-refresh task.
+- `src/main.rs` — the entry point: single-instance socket, tray registration
+  and window startup.
+- `src/app/` — the GPUI UI split by feature: `mod.rs` (state and constructor),
+  `engine.rs`, `strategies.rs`, `hosts.rs`, `telegram.rs`, `settings.rs`,
+  `shell.rs` (sidebar and `Render`), `tray_actions.rs`, `tasks.rs` (blocking
+  work), `hypr.rs` (Hyprland helpers), `check_modal.rs` (single-strategy result
+  modal) and `model.rs`; `prelude.rs` collects the shared imports.
 - `src/tray.rs` — the StatusNotifierItem and DBusMenu adapters used by the
-desktop tray.
-- `crates/core/` (`zapret-hub-core`) — GPUI-free status probe, engine
-  discovery, service control, traffic telemetry, strategy parsing and
-  validation, git cache, host lists, target checks, parsers, labels, the tray
-  menu model, the Telegram proxy configuration, settings and single-instance
-  logic, the `Tab` and `ThemePreference` logic, and their unit tests.
+  desktop tray.
+- `crates/core/` (`zapret-hub-core`) — GPUI-free logic split into modules:
+  `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
+  `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
+  `tray`/`theme` and `telegram`, with the unit tests split across `tests/` by
+  module (shared stubs live in `tests/common.rs`).
 - `engines/` — bundled DPI engines, their manifests, strategy presets, lists
   and check targets (default: `zapret2`), plus the vendored `tg-ws-proxy`
   package used by the Telegram tab.

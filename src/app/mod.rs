@@ -1,0 +1,330 @@
+//! The GPUI application shell: state, tab layout and event wiring.
+//!
+//! The old single-file UI is split by feature:
+//!
+//! - `engine` — engine dashboard, traffic, service controls and target checks;
+//! - `strategies` — presets, isolated checks and the apply flow;
+//! - `hosts` — the host list editor;
+//! - `telegram` — the bundled MTProto proxy tab;
+//! - `settings` — appearance and window preferences;
+//! - `shell` — sidebar, page heading and the root `Render` implementation;
+//! - `tray_actions` — applying tray menu actions;
+//! - `tasks` — blocking work moved off the UI thread;
+//! - `hypr` — Hyprland window show/hide helpers;
+//! - `model` — small shared UI models.
+
+mod check_modal;
+mod engine;
+mod hosts;
+mod hypr;
+mod model;
+mod prelude;
+mod settings;
+mod shell;
+mod strategies;
+mod tasks;
+mod telegram;
+mod tray_actions;
+
+use crate::app::prelude::*;
+
+pub(crate) use hypr::*;
+pub(crate) use model::*;
+pub(crate) use settings::theme_mode;
+pub(crate) use tasks::*;
+
+/// The whole application state and the widgets that render it.
+pub(crate) struct ZapretHub {
+    pub(crate) status: ZapretStatus,
+    pub(crate) traffic: TrafficTelemetry,
+    pub(crate) engine: Engine,
+    pub(crate) active_tab: Tab,
+    pub(crate) theme: ThemePreference,
+    pub(crate) strategies: Vec<Strategy>,
+    pub(crate) bundled_strategies: Vec<Strategy>,
+    pub(crate) selected_strategy: Option<String>,
+    pub(crate) repo_url: Entity<InputState>,
+    pub(crate) service_busy: bool,
+    pub(crate) service_notice: Option<Notice>,
+    pub(crate) strategy_busy: bool,
+    pub(crate) strategy_notice: Option<Notice>,
+    pub(crate) check_targets: Vec<CheckTarget>,
+    pub(crate) check_rows: Vec<TargetRow>,
+    pub(crate) check_busy: bool,
+    pub(crate) check_notice: Option<Notice>,
+    pub(crate) sandbox_checks: HashMap<String, CheckUi>,
+    pub(crate) sandbox_probes: HashMap<String, Vec<SandboxProbe>>,
+    pub(crate) sandbox_busy: bool,
+    pub(crate) sandbox_notice: Option<Notice>,
+    pub(crate) check_modal: Option<String>,
+    pub(crate) apply_busy: bool,
+    pub(crate) apply_target: Option<String>,
+    pub(crate) apply_notice: Option<Notice>,
+    pub(crate) active_strategy: Option<ActiveStrategy>,
+    pub(crate) hosts_files: Vec<HostList>,
+    pub(crate) hosts_selected: Option<usize>,
+    pub(crate) hosts_editor: Entity<TextareaState>,
+    pub(crate) hosts_notice: Option<Notice>,
+    pub(crate) tg_config: TgProxyConfig,
+    pub(crate) tg_config_path: Option<PathBuf>,
+    pub(crate) tg_bundle: PathBuf,
+    pub(crate) tg_venv: Option<PathBuf>,
+    pub(crate) tg_host: Entity<InputState>,
+    pub(crate) tg_port: Entity<InputState>,
+    pub(crate) tg_secret: Entity<InputState>,
+    pub(crate) tg_tls: Entity<InputState>,
+    pub(crate) tg_child: Option<Child>,
+    pub(crate) tg_external_pid: Option<u32>,
+    pub(crate) tg_log: Arc<Mutex<LogBuffer>>,
+    pub(crate) tg_setup_busy: bool,
+    pub(crate) tg_notice: Option<Notice>,
+    pub(crate) close_to_tray: bool,
+    pub(crate) settings_path: Option<PathBuf>,
+    pub(crate) close_to_tray_flag: Arc<AtomicBool>,
+    pub(crate) tray_available: Arc<AtomicBool>,
+    pub(crate) tray_state: Arc<Mutex<TrayState>>,
+    pub(crate) tray_updates: async_channel::Sender<()>,
+    pub(crate) hidden_workspace: Arc<Mutex<Option<String>>>,
+    pub(crate) window_handle: AnyWindowHandle,
+    pub(crate) _repo_events: Subscription,
+    pub(crate) _appearance: Subscription,
+    pub(crate) _window_events: Subscription,
+    pub(crate) _ticker: Task<()>,
+}
+
+impl ZapretHub {
+    pub(crate) fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tray_actions: async_channel::Receiver<TrayAction>,
+        tray_state: Arc<Mutex<TrayState>>,
+        tray_available: Arc<AtomicBool>,
+        tray_updates: async_channel::Sender<()>,
+    ) -> Self {
+        let theme = ThemePreference::initial();
+        Theme::change(theme_mode(theme, window), Some(window), cx);
+
+        let settings_path = settings_path();
+        let settings = settings_path
+            .as_deref()
+            .map(read_settings)
+            .unwrap_or_default();
+        let close_to_tray_flag = Arc::new(AtomicBool::new(settings.close_to_tray));
+        let hidden_workspace = Arc::new(Mutex::new(None));
+        let close_to_tray_for_window = close_to_tray_flag.clone();
+        let tray_available_for_window = tray_available.clone();
+        let hidden_workspace_for_window = hidden_workspace.clone();
+        window.on_window_should_close(cx, move |window, _app| {
+            let trap = close_to_tray_for_window.load(Ordering::Relaxed)
+                && tray_available_for_window.load(Ordering::Relaxed);
+            if trap {
+                if hyprland_session() {
+                    hide_window_to_hyprland_tray(hidden_workspace_for_window.clone());
+                } else {
+                    window.minimize_window();
+                }
+                false
+            } else {
+                true
+            }
+        });
+        let window_events = cx.on_window_closed(|cx, _| cx.quit());
+
+        // While the preference is `System`, follow appearance changes reported
+        // by the platform (on Linux they arrive asynchronously from the portal).
+        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.theme == ThemePreference::System {
+                Theme::change(theme_mode(this.theme, window), Some(window), cx);
+                cx.notify();
+            }
+        });
+
+        let mut traffic = TrafficTelemetry::new(TRAFFIC_HISTORY_LEN);
+        for _ in 0..TRAFFIC_HISTORY_LEN {
+            traffic.push(TrafficPoint::default());
+        }
+
+        let engine = Engine::discover();
+        let bundled_strategies = load_strategies(&engine.strategy_dir());
+        let strategies = bundled_strategies.clone();
+        let active_strategy = read_active_strategy(&engine, &strategies);
+        let check_targets = load_check_targets(&engine);
+        let check_rows = check_targets
+            .iter()
+            .map(|target| TargetRow {
+                name: target.name.clone(),
+                http: None,
+                tls12: None,
+                tls13: None,
+                ping: None,
+            })
+            .collect();
+
+        let hosts_files = discover_host_lists(&engine);
+        let hosts_editor = cx.new(|cx| TextareaState::new(window, cx));
+        let hosts_selected = if hosts_files.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        if let Some(first) = hosts_files.first()
+            && let Ok(content) = read_host_list(&first.path)
+        {
+            hosts_editor.update(cx, |state, cx| state.set_value(content, window, cx));
+        }
+
+        let tg_config_path = tg_proxy_config_path();
+        let tg_config = match tg_config_path.as_deref() {
+            Some(path) => load_tg_proxy_config(path),
+            None => TgProxyConfig {
+                secret: random_secret(),
+                ..Default::default()
+            },
+        };
+        let tg_bundle = tg_proxy_bundle(&engine);
+        let tg_venv = tg_proxy_venv();
+        let tg_external_pid = find_tg_proxy(&tg_config);
+        let tg_host =
+            cx.new(|cx| InputState::new(window, cx).default_value(tg_config.host.clone()));
+        let tg_port =
+            cx.new(|cx| InputState::new(window, cx).default_value(tg_config.port.to_string()));
+        let tg_secret =
+            cx.new(|cx| InputState::new(window, cx).default_value(tg_config.secret.clone()));
+        let tg_tls = cx
+            .new(|cx| InputState::new(window, cx).default_value(tg_config.fake_tls_domain.clone()));
+        let tg_log = Arc::new(Mutex::new(LogBuffer::new(400)));
+
+        let probe_engine = engine.clone();
+
+        let repo_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://github.com/user/zapret-strategies.git")
+        });
+        let repo_events = cx.subscribe(&repo_url, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.load_strategies_from_repo(cx);
+            }
+        });
+
+        // Counters at startup are the baseline for the first throughput sample.
+        let mut previous = read_traffic_counters().map(|counters| (counters, Instant::now()));
+
+        let ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REFRESH_INTERVAL).await;
+                let (status, counters) = cx
+                    .background_spawn({
+                        let engine = probe_engine.clone();
+                        async move { (ZapretStatus::read(&engine), read_traffic_counters()) }
+                    })
+                    .await;
+                let now = Instant::now();
+                let point = match (counters, previous) {
+                    (Some(current), Some((before, at))) => {
+                        previous = Some((current, now));
+                        Some(TrafficPoint::between(
+                            before,
+                            current,
+                            now.duration_since(at),
+                        ))
+                    }
+                    (Some(current), None) => {
+                        previous = Some((current, now));
+                        Some(TrafficPoint::default())
+                    }
+                    (None, _) => None,
+                };
+
+                if this
+                    .update(cx, |view, cx| {
+                        view.status = status;
+                        view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
+                        if let Some(point) = point {
+                            view.traffic.push(point);
+                        }
+                        view.refresh_tg_status();
+                        view.sync_tray();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let view = Self {
+            status: ZapretStatus::read(&engine),
+            traffic,
+            engine,
+            active_tab: Tab::default(),
+            theme,
+            strategies,
+            bundled_strategies,
+            selected_strategy: None,
+            repo_url,
+            service_busy: false,
+            service_notice: None,
+            strategy_busy: false,
+            strategy_notice: None,
+            check_targets,
+            check_rows,
+            check_busy: false,
+            check_notice: None,
+            sandbox_checks: HashMap::new(),
+            sandbox_probes: HashMap::new(),
+            sandbox_busy: false,
+            sandbox_notice: None,
+            check_modal: None,
+            apply_busy: false,
+            apply_target: None,
+            apply_notice: None,
+            active_strategy,
+            hosts_files,
+            hosts_selected,
+            hosts_editor,
+            hosts_notice: None,
+            tg_config,
+            tg_config_path,
+            tg_bundle,
+            tg_venv,
+            tg_host,
+            tg_port,
+            tg_secret,
+            tg_tls,
+            tg_child: None,
+            tg_external_pid,
+            tg_log,
+            tg_setup_busy: false,
+            tg_notice: tg_external_pid.map(|pid| Notice {
+                ok: true,
+                text: format!("Attached to the running proxy (pid {pid})"),
+            }),
+            close_to_tray: settings.close_to_tray,
+            settings_path,
+            close_to_tray_flag,
+            tray_available,
+            tray_state,
+            tray_updates,
+            hidden_workspace,
+            window_handle: window.window_handle(),
+            _repo_events: repo_events,
+            _appearance: appearance,
+            _window_events: window_events,
+            _ticker: ticker,
+        };
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(action) = tray_actions.recv().await {
+                if this
+                    .update(cx, |view, cx| view.handle_tray_action(action, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        view.sync_tray();
+        view
+    }
+}

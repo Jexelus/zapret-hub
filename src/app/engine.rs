@@ -1,0 +1,526 @@
+use crate::app::prelude::*;
+use crate::app::*;
+
+impl ZapretHub {
+    pub(crate) fn run_service_action(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
+        if self.service_busy {
+            return;
+        }
+        self.service_busy = true;
+        self.service_notice = Some(Notice {
+            ok: true,
+            text: format!("{} {}…", action.label(), self.engine.service),
+        });
+        cx.notify();
+
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let (outcome, status) = cx
+                .background_spawn(async move {
+                    let outcome = control_service_privileged(&SystemCommands, &engine, action);
+                    (outcome, ZapretStatus::read(&engine))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.service_busy = false;
+                view.status = status;
+                view.service_notice = Some(Notice {
+                    ok: outcome.success,
+                    text: outcome.summary(),
+                });
+                view.sync_tray();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+    pub(crate) fn run_check(&mut self, cx: &mut Context<Self>) {
+        if self.check_busy {
+            return;
+        }
+        self.check_busy = true;
+        // Drop stale results so a re-run never shows the previous greens as current.
+        for row in &mut self.check_rows {
+            row.http = None;
+            row.tls12 = None;
+            row.tls13 = None;
+            row.ping = None;
+        }
+        self.check_notice = Some(Notice {
+            ok: true,
+            text: "Running target checks…".to_string(),
+        });
+        cx.notify();
+
+        let targets = self.check_targets.clone();
+        cx.spawn(async move |this, cx| {
+            let mut tasks = Vec::with_capacity(targets.len());
+            for target in targets {
+                tasks.push(cx.background_spawn(async move { run_target(&target) }));
+            }
+
+            let mut rows = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                rows.push(task.await);
+            }
+
+            this.update(cx, |view, cx| {
+                view.check_busy = false;
+                view.check_rows = rows;
+                view.check_notice = Some(Notice {
+                    ok: true,
+                    text: "Target checks complete".to_string(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+    pub(crate) fn render_traffic(&self, cx: &mut Context<Self>) -> AnyElement {
+        let latest = self.traffic.latest().copied().unwrap_or_default();
+        let window_secs = REFRESH_INTERVAL.as_secs() * TRAFFIC_HISTORY_LEN as u64;
+
+        let bar_color = cx.theme().primary;
+        let values: Vec<f64> = self
+            .traffic
+            .points()
+            .map(TrafficPoint::total_per_sec)
+            .collect();
+        let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+        let bar_area = 200.0_f32;
+
+        let chart = div()
+            .h(px(bar_area))
+            .w_full()
+            .h_flex()
+            .items_end()
+            .gap(px(1.))
+            .children(values.iter().map(|value| {
+                let ratio = (value / max).clamp(0.0, 1.0) as f32;
+                div()
+                    .flex_1()
+                    .h(px(ratio * bar_area))
+                    .rounded_sm()
+                    .bg(bar_color.opacity(0.75))
+            }));
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_4()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_start()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(
+                                Label::new("Kernel traffic")
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_baseline()
+                                    .gap_3()
+                                    .child(
+                                        Label::new(format_rate(latest.total_per_sec()))
+                                            .text_3xl()
+                                            .font_medium()
+                                            .font_family(self.mono(cx)),
+                                    )
+                                    .child(
+                                        Label::new("all interfaces")
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .v_flex()
+                            .items_end()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.dot(cx))
+                                    .child(Label::new(self.engine.name.clone()).text_sm())
+                                    .child(
+                                        Label::new(self.status.state_label())
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                Label::new(self.status.pid_label(&self.engine.process))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(224.))
+                    .w_full()
+                    .rounded_lg()
+                    .bg(cx.theme().background)
+                    .overflow_hidden()
+                    .p_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(chart),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                Label::new(format!("Down {}", format_rate(latest.rx_per_sec)))
+                                    .text_xs()
+                                    .font_family(self.mono(cx)),
+                            )
+                            .child(
+                                Label::new(format!("Up {}", format_rate(latest.tx_per_sec)))
+                                    .text_xs()
+                                    .font_family(self.mono(cx)),
+                            ),
+                    )
+                    .child(
+                        Label::new(format!("last {} min", window_secs / 60))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Engine settings: traffic, systemd controls and the loaded engine card.
+    pub(crate) fn render_engine(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_4()
+            .child(
+                div()
+                    .id("engine-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .v_flex()
+                            .w_full()
+                            .gap_4()
+                            .child(self.render_traffic(cx))
+                            .child(self.render_service_card(cx))
+                            .child(self.render_check_card(cx)),
+                    )
+                    .overflow_y_scrollbar(),
+            )
+            .child(self.render_version_card(cx))
+            .into_any_element()
+    }
+    pub(crate) fn render_service_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap_3()
+                            .child(self.dot(cx))
+                            .child(
+                                Label::new(format!("{} service", self.engine.name))
+                                    .text_sm()
+                                    .font_medium(),
+                            )
+                            .child(
+                                Label::new(self.status.pid_label(&self.engine.process))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .children(ServiceAction::ALL.into_iter().map(|action| {
+                                let button = Button::new(action.id())
+                                    .label(action.label())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_service_action(action, cx)
+                                    }));
+                                match action {
+                                    ServiceAction::Start => button.primary(),
+                                    ServiceAction::Stop => button.danger(),
+                                    ServiceAction::Restart => button.secondary(),
+                                }
+                            })),
+                    ),
+            )
+            .children(self.service_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().danger
+                    })
+            }))
+            .into_any_element()
+    }
+
+    /// Target checks against the currently running engine.
+    pub(crate) fn render_check_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let count = self.check_rows.len();
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_4()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(Label::new("Target checks").text_sm().font_medium())
+                            .child(
+                                Label::new("HTTP, TLS and ping probes against the active engine")
+                                    .text_xs()
+                                    .text_color(muted),
+                            )
+                            .child(
+                                Label::new(format!(
+                                    "Active strategy: {}",
+                                    self.active_strategy_label()
+                                ))
+                                .text_xs()
+                                .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .children(self.check_busy.then(|| Spinner::new().small()))
+                            .child(
+                                Button::new("run-target-check")
+                                    .label(if self.check_busy {
+                                        "Checking…"
+                                    } else {
+                                        "Run check"
+                                    })
+                                    .loading(self.check_busy)
+                                    .disabled(self.check_busy)
+                                    .secondary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_check(cx))),
+                            ),
+                    ),
+            )
+            .children(self.check_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .child(
+                Label::new(format!(
+                    "{count} targets · checks the strategy that the service is running now"
+                ))
+                .text_xs()
+                .text_color(muted),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .pb_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new("Target").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .child(Label::new("HTTP").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .child(Label::new("TLS1.2").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .child(Label::new("TLS1.3").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .child(Label::new("Ping").text_xs().text_color(muted)),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .children(self.check_rows.iter().map(|row| {
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .h(px(21.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(row.name.clone()).text_xs()),
+                            )
+                            .child(self.check_cell(row.http, cx))
+                            .child(self.check_cell(row.tls12, cx))
+                            .child(self.check_cell(row.tls13, cx))
+                            .child(self.ping_cell(row.ping, cx))
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn check_cell(&self, status: Option<CheckStatus>, cx: &Context<Self>) -> Div {
+        let (text, color) = match status {
+            Some(CheckStatus::Ok) => ("OK", cx.theme().success),
+            Some(CheckStatus::Ssl) => ("SSL", cx.theme().danger),
+            Some(CheckStatus::Unsupported) => ("UNSUP", cx.theme().muted_foreground),
+            Some(CheckStatus::Error) => ("ERROR", cx.theme().danger),
+            None => ("—", cx.theme().muted_foreground),
+        };
+
+        div()
+            .w(px(58.))
+            .child(Label::new(text).text_xs().text_color(color))
+    }
+
+    pub(crate) fn ping_cell(&self, ping: Option<PingStatus>, cx: &Context<Self>) -> Div {
+        let (text, color) = match ping {
+            Some(status @ PingStatus::Replied(_)) => (status.label(), cx.theme().muted_foreground),
+            Some(PingStatus::Timeout) => ("timeout".to_string(), cx.theme().danger),
+            None => ("—".to_string(), cx.theme().muted_foreground),
+        };
+
+        div()
+            .w(px(70.))
+            .child(Label::new(text).text_xs().text_color(color))
+    }
+
+    /// Strategy, version and config card docked at the bottom of the Engine settings tab.
+    pub(crate) fn render_version_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_end()
+                    .justify_between()
+                    .gap_6()
+                    .child(
+                        self.field("Strategy", &self.active_strategy_label(), cx)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(self.field("Last check", &self.status.checked_at_label(), cx)),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_8()
+                    .child(
+                        self.field("Version", &short_version(&self.status.version), cx)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        self.field("Config", &self.status.config, cx)
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            )
+            .into_any_element()
+    }
+}

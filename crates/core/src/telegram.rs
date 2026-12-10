@@ -1,0 +1,384 @@
+use crate::prelude::*;
+use crate::*;
+
+/// Configuration for the bundled Telegram MTProto WebSocket proxy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TgProxyConfig {
+    /// Listen host.
+    pub host: String,
+    /// Listen port.
+    pub port: u16,
+    /// MTProto proxy secret (32 hex characters).
+    pub secret: String,
+    /// Optional Fake TLS SNI domain (enables the `ee` link).
+    pub fake_tls_domain: String,
+}
+
+impl Default for TgProxyConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 1443,
+            secret: String::new(),
+            fake_tls_domain: String::new(),
+        }
+    }
+}
+
+impl TgProxyConfig {
+    /// Parses the `key = value` configuration file.
+    pub fn parse(text: &str) -> Self {
+        let mut config = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            match key.trim() {
+                "host" => config.host = value.to_string(),
+                "port" => {
+                    if let Ok(port) = value.parse() {
+                        config.port = port;
+                    }
+                }
+                "secret" => config.secret = value.to_string(),
+                "fake_tls_domain" => config.fake_tls_domain = value.to_string(),
+                _ => {}
+            }
+        }
+        config
+    }
+
+    /// Serializes the configuration file.
+    pub fn render(&self) -> String {
+        format!(
+            "host = {}\nport = {}\nsecret = {}\nfake_tls_domain = {}\n",
+            self.host, self.port, self.secret, self.fake_tls_domain
+        )
+    }
+
+    /// Checks the values that are easy to get wrong in the UI.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.host.trim().is_empty() {
+            return Err("host must not be empty".to_string());
+        }
+        if self.port == 0 {
+            return Err("port must be 1..65535".to_string());
+        }
+        if self.secret.len() != 32 || !self.secret.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err("secret must be 32 hex characters".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Reads the Telegram proxy configuration, fixing a missing or invalid secret.
+pub fn load_tg_proxy_config(path: &Path) -> TgProxyConfig {
+    let mut config = std::fs::read_to_string(path)
+        .map(|text| TgProxyConfig::parse(&text))
+        .unwrap_or_default();
+    let mut changed = false;
+    if config.validate().is_err() {
+        if config.host.trim().is_empty() {
+            config.host = "127.0.0.1".to_string();
+            changed = true;
+        }
+        if config.port == 0 {
+            config.port = 1443;
+            changed = true;
+        }
+        if config.secret.len() != 32 || !config.secret.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            config.secret = random_secret();
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = write_tg_proxy_config(path, &config);
+    }
+    config
+}
+
+/// Writes the Telegram proxy configuration atomically.
+pub fn write_tg_proxy_config(path: &Path, config: &TgProxyConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, config.render()).map_err(|err| err.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|err| err.to_string())
+}
+
+/// Generates a 32-character hex MTProto secret.
+pub fn random_secret() -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = [0u8; 16];
+    let mut filled = false;
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        filled = file.read_exact(&mut bytes).is_ok();
+    }
+    if !filled {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ u64::from(std::process::id());
+        let mut state = seed | 1;
+        for byte in &mut bytes {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as u8;
+        }
+    }
+    let mut secret = String::with_capacity(32);
+    for byte in bytes {
+        secret.push(HEX[(byte >> 4) as usize] as char);
+        secret.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    secret
+}
+
+/// Command-line arguments for `python -m proxy.tg_ws_proxy`.
+pub fn tg_proxy_args(config: &TgProxyConfig) -> Vec<String> {
+    let mut args = vec![
+        "-m".to_string(),
+        "proxy.tg_ws_proxy".to_string(),
+        "--host".to_string(),
+        config.host.clone(),
+        "--port".to_string(),
+        config.port.to_string(),
+        "--secret".to_string(),
+        config.secret.clone(),
+    ];
+    let domain = config.fake_tls_domain.trim();
+    if !domain.is_empty() {
+        args.push("--fake-tls-domain".to_string());
+        args.push(domain.to_string());
+    }
+    args
+}
+
+/// `tg://proxy` link that Telegram Desktop can import.
+pub fn tg_proxy_link(config: &TgProxyConfig) -> String {
+    let host = match config.host.trim() {
+        "" | "0.0.0.0" => "127.0.0.1",
+        host => host,
+    };
+    let domain = config.fake_tls_domain.trim();
+    let secret = if domain.is_empty() {
+        format!("dd{}", config.secret)
+    } else {
+        let domain_hex: String = domain
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("ee{}{}", config.secret, domain_hex)
+    };
+    format!(
+        "tg://proxy?server={host}&port={}&secret={secret}",
+        config.port
+    )
+}
+
+/// Directory of the vendored `tg-ws-proxy` package.
+pub fn tg_proxy_bundle(engine: &Engine) -> PathBuf {
+    if let Some(dir) = std::env::var_os("ZAPRET_HUB_TG_PROXY_DIR") {
+        return PathBuf::from(dir);
+    }
+    engine
+        .root
+        .parent()
+        .unwrap_or_else(|| Path::new("/opt"))
+        .join("tg-ws-proxy")
+}
+
+/// Persistent Python environment for the Telegram proxy.
+pub fn tg_proxy_venv() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+        })?;
+    Some(base.join("zapret-hub").join("tg-ws-proxy").join("venv"))
+}
+
+/// Python executable inside the proxy environment.
+pub fn tg_proxy_python(venv: &Path) -> PathBuf {
+    venv.join("bin").join("python")
+}
+
+/// Whether the vendored package and its Python environment are present.
+pub fn tg_proxy_ready(bundle: &Path, venv: &Path) -> bool {
+    bundle.join("proxy").join("tg_ws_proxy.py").is_file() && tg_proxy_python(venv).is_file()
+}
+
+/// Commands that create the environment and install the proxy requirements.
+///
+/// Both variants are safe to re-run: an existing environment is reused instead
+/// of rejecting the setup.
+pub fn tg_proxy_setup_commands(venv: &Path, bundle: &Path, use_uv: bool) -> Vec<Vec<String>> {
+    let requirements = bundle
+        .join("requirements.txt")
+        .to_string_lossy()
+        .into_owned();
+    let venv_path = venv.to_string_lossy().into_owned();
+    let python = tg_proxy_python(venv).to_string_lossy().into_owned();
+    if use_uv {
+        vec![
+            vec![
+                "uv".to_string(),
+                "venv".to_string(),
+                "--allow-existing".to_string(),
+                "--quiet".to_string(),
+                venv_path,
+            ],
+            vec![
+                "uv".to_string(),
+                "pip".to_string(),
+                "install".to_string(),
+                "--quiet".to_string(),
+                "--python".to_string(),
+                python,
+                "-r".to_string(),
+                requirements,
+            ],
+        ]
+    } else {
+        vec![
+            vec![
+                "python3".to_string(),
+                "-m".to_string(),
+                "venv".to_string(),
+                venv_path,
+            ],
+            vec![
+                python,
+                "-m".to_string(),
+                "pip".to_string(),
+                "install".to_string(),
+                "--quiet".to_string(),
+                "-r".to_string(),
+                requirements,
+            ],
+        ]
+    }
+}
+
+/// Finds a running `tg-ws-proxy` that matches `config` by scanning `/proc`.
+///
+/// This lets the app adopt a proxy that survived a restart instead of trying
+/// to start a second one on an occupied port.
+pub fn find_tg_proxy(config: &TgProxyConfig) -> Option<u32> {
+    find_tg_proxy_in(Path::new("/proc"), config)
+}
+
+/// Scans `proc_root` for a matching proxy process.
+///
+/// Public so tests can point it at a temporary directory instead of the real
+/// `/proc`. A process matches when its command line runs
+/// `proxy.tg_ws_proxy` with the same `--port` and `--secret` as `config`.
+pub fn find_tg_proxy_in(proc_root: &Path, config: &TgProxyConfig) -> Option<u32> {
+    let entries = std::fs::read_dir(proc_root).ok()?;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let args: Vec<String> = raw
+            .split(|byte| *byte == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect();
+        if tg_proxy_args_match(&args, config) {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// Whether a process command line is the bundled proxy with this configuration.
+fn tg_proxy_args_match(args: &[String], config: &TgProxyConfig) -> bool {
+    let runs_module = args
+        .windows(2)
+        .any(|pair| pair[0] == "-m" && pair[1] == "proxy.tg_ws_proxy")
+        || args.iter().any(|arg| arg.ends_with("proxy/tg_ws_proxy.py"));
+    if !runs_module {
+        return false;
+    }
+
+    let port_matches =
+        arg_value(args, "--port").and_then(|value| value.parse::<u16>().ok()) == Some(config.port);
+    port_matches && arg_value(args, "--secret") == Some(config.secret.as_str())
+}
+
+/// Value that follows `flag` in an argument list.
+fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|arg| arg == flag)
+        .and_then(|index| args.get(index + 1))
+        .map(String::as_str)
+}
+
+/// Bounded, thread-safe-friendly log buffer for the proxy output.
+#[derive(Clone, Debug)]
+pub struct LogBuffer {
+    lines: VecDeque<String>,
+    capacity: usize,
+}
+
+impl LogBuffer {
+    /// Creates a buffer that keeps at most `capacity` lines.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            lines: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    /// Appends one line, dropping the oldest when full.
+    pub fn push(&mut self, line: impl Into<String>) {
+        if self.lines.len() == self.capacity {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line.into());
+    }
+
+    /// Removes all lines.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+    }
+
+    /// Number of stored lines.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Whether no lines are stored.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// Stored lines in order.
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        self.lines.iter().map(String::as_str)
+    }
+
+    /// Joined contents for a monospace label.
+    pub fn joined(&self) -> String {
+        self.lines.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+}

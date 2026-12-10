@@ -1,0 +1,621 @@
+use crate::app::prelude::*;
+use crate::app::*;
+
+impl ZapretHub {
+    pub(crate) fn load_strategies_from_repo(&mut self, cx: &mut Context<Self>) {
+        if self.strategy_busy {
+            return;
+        }
+
+        let url = self.repo_url.read(cx).value().to_string();
+        if url.trim().is_empty() {
+            self.strategy_notice = Some(Notice {
+                ok: false,
+                text: "Enter a git repository URL".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+
+        self.strategy_busy = true;
+        self.strategy_notice = Some(Notice {
+            ok: true,
+            text: "Fetching strategies…".to_string(),
+        });
+        cx.notify();
+
+        let dest = strategy_repo_dir(&strategy_cache_root(), &url);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let checkout = fetch_strategy_repo(&SystemCommands, &url, &dest)?;
+                    Ok::<_, String>(load_strategies(&strategy_repo_search_dir(&checkout)))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.strategy_busy = false;
+                match result {
+                    Ok(remote) => {
+                        let count = remote.len();
+                        view.strategies = merge_strategies(remote, view.bundled_strategies.clone());
+                        let ids: Vec<String> =
+                            view.strategies.iter().map(|s| s.id.clone()).collect();
+                        view.sandbox_checks.retain(|id, _| ids.contains(id));
+                        view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
+                        view.sync_tray();
+                        view.strategy_notice = Some(Notice {
+                            ok: true,
+                            text: format!("Loaded {count} strategies from the repository"),
+                        });
+                    }
+                    Err(err) => {
+                        view.strategy_notice = Some(Notice {
+                            ok: false,
+                            text: err,
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.selected_strategy = Some(id.to_string());
+        cx.notify();
+    }
+    pub(crate) fn check_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sandbox_busy || self.apply_busy {
+            return;
+        }
+        let strategies: Vec<Strategy> = self
+            .strategies
+            .iter()
+            .filter(|strategy| strategy.id == id)
+            .cloned()
+            .collect();
+        self.run_sandbox(strategies, true, cx);
+    }
+
+    /// Runs the isolated reachability check for every preset, one after another.
+    pub(crate) fn check_all_strategies(&mut self, cx: &mut Context<Self>) {
+        if self.sandbox_busy || self.apply_busy || self.strategies.is_empty() {
+            return;
+        }
+        self.run_sandbox(self.strategies.clone(), false, cx);
+    }
+
+    pub(crate) fn run_sandbox(
+        &mut self,
+        strategies: Vec<Strategy>,
+        open_modal: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if strategies.is_empty() {
+            return;
+        }
+
+        self.check_modal = None;
+        self.apply_notice = None;
+        self.sandbox_busy = true;
+        for strategy in &strategies {
+            self.sandbox_checks
+                .insert(strategy.id.clone(), CheckUi::Running);
+        }
+        let ids: Vec<String> = strategies.iter().map(|s| s.id.clone()).collect();
+        let total = strategies.len();
+        let modal_id = if open_modal && ids.len() == 1 {
+            Some(ids[0].clone())
+        } else {
+            None
+        };
+        self.sandbox_notice = Some(Notice {
+            ok: true,
+            text: format!(
+                "Running isolated checks for {total} preset(s) in a temporary network namespace…"
+            ),
+        });
+        cx.notify();
+
+        let engine = self.engine.clone();
+        let targets = self.check_targets.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { run_sandbox_blocking(engine, strategies, targets) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.sandbox_busy = false;
+                view.apply_sandbox_result(result, &ids);
+                if let Some(id) = modal_id {
+                    view.check_modal = Some(id);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn apply_sandbox_result(
+        &mut self,
+        result: Result<Vec<SandboxLine>, String>,
+        ids: &[String],
+    ) {
+        for id in ids {
+            self.sandbox_probes.remove(id);
+        }
+        match result {
+            Ok(lines) => {
+                let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
+                let mut failures: HashMap<String, String> = HashMap::new();
+                let mut probes: HashMap<String, Vec<SandboxProbe>> = HashMap::new();
+                for line in lines {
+                    match line {
+                        SandboxLine::Probe(probe) => {
+                            let entry = counts.entry(probe.strategy_id.clone()).or_insert((0, 0));
+                            entry.1 += 1;
+                            if probe.status.is_ok() {
+                                entry.0 += 1;
+                            }
+                            probes
+                                .entry(probe.strategy_id.clone())
+                                .or_default()
+                                .push(probe);
+                        }
+                        SandboxLine::StrategyFailed {
+                            strategy_id,
+                            message,
+                        } => {
+                            failures.insert(strategy_id, message);
+                        }
+                    }
+                }
+
+                let mut ok_total = 0;
+                let mut total = 0;
+                for id in ids {
+                    self.sandbox_probes
+                        .insert(id.clone(), probes.remove(id).unwrap_or_default());
+                    if let Some(message) = failures.remove(id) {
+                        self.sandbox_checks
+                            .insert(id.clone(), CheckUi::Failed(shorten(&message, 140)));
+                        continue;
+                    }
+                    match counts.remove(id) {
+                        Some((ok, probes)) if probes > 0 => {
+                            ok_total += ok;
+                            total += probes;
+                            self.sandbox_checks
+                                .insert(id.clone(), CheckUi::Done { ok, total: probes });
+                        }
+                        _ => {
+                            self.sandbox_checks
+                                .insert(id.clone(), CheckUi::Failed("no probes ran".to_string()));
+                        }
+                    }
+                }
+
+                self.sandbox_notice = Some(Notice {
+                    ok: total > 0 && ok_total == total,
+                    text: if total == 0 {
+                        "no probe results returned".to_string()
+                    } else {
+                        format!("{ok_total}/{total} probes OK")
+                    },
+                });
+            }
+            Err(err) => {
+                for id in ids {
+                    self.sandbox_checks
+                        .insert(id.clone(), CheckUi::Failed(err.clone()));
+                }
+                self.sandbox_notice = Some(Notice {
+                    ok: false,
+                    text: err,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn close_check_modal(&mut self, cx: &mut Context<Self>) {
+        self.check_modal = None;
+        self.apply_notice = None;
+        cx.notify();
+    }
+
+    /// Installs the checked preset and restarts the engine service.
+    pub(crate) fn apply_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.apply_busy || self.sandbox_busy {
+            return;
+        }
+        let Some(strategy) = self
+            .strategies
+            .iter()
+            .find(|strategy| strategy.id == id)
+            .cloned()
+        else {
+            return;
+        };
+
+        self.apply_busy = true;
+        self.apply_target = Some(id.to_string());
+        let progress = Notice {
+            ok: true,
+            text: "Installing the strategy and restarting the service…".to_string(),
+        };
+        if self.check_modal.is_none() {
+            self.sandbox_notice = Some(Notice {
+                ok: true,
+                text: progress.text.clone(),
+            });
+        }
+        self.apply_notice = Some(progress);
+        cx.notify();
+
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { apply_strategy_blocking(engine, strategy) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.apply_busy = false;
+                view.apply_target = None;
+                match result {
+                    Ok(name) => {
+                        view.check_modal = None;
+                        view.sandbox_notice = Some(Notice {
+                            ok: true,
+                            text: format!("Applied {name}; service restarted"),
+                        });
+                        view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
+                        view.sync_tray();
+                    }
+                    Err(err) => {
+                        let message = shorten(&err, 240);
+                        if view.check_modal.is_none() {
+                            view.sandbox_notice = Some(Notice {
+                                ok: false,
+                                text: message.clone(),
+                            });
+                        }
+                        view.apply_notice = Some(Notice {
+                            ok: false,
+                            text: message,
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+    pub(crate) fn render_strategies(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_4()
+            .child(self.render_strategy_header(cx))
+            .child(self.render_git_card(cx))
+            .child(self.render_strategy_details(cx))
+            .child(
+                div()
+                    .id("strategy-grid-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .v_flex()
+                            .w_full()
+                            .gap_3()
+                            .children(self.strategies.chunks(2).map(|pair| {
+                                let mut row = div().h_flex().w_full().items_stretch().gap_3();
+                                for strategy in pair {
+                                    row = row.child(self.render_strategy_card(strategy, cx));
+                                }
+                                if pair.len() == 1 {
+                                    row = row.child(div().flex_1());
+                                }
+                                row
+                            })),
+                    )
+                    .overflow_y_scrollbar(),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_strategy_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let total = self.strategies.len();
+        let checked = self.sandbox_checks.len();
+        let passing = self
+            .sandbox_checks
+            .values()
+            .filter(
+                |state| matches!(state, CheckUi::Done { ok, total } if *total > 0 && ok == total),
+            )
+            .count();
+        let muted = cx.theme().muted_foreground;
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_2()
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(Label::new("Strategies").text_sm().font_medium())
+                            .child(
+                                Label::new(format!(
+                                    "{total} presets · {passing} passing · {checked} checked"
+                                ))
+                                .text_xs()
+                                .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        Button::new("check-all")
+                            .label(if self.sandbox_busy {
+                                "Checking…"
+                            } else {
+                                "Check all"
+                            })
+                            .secondary()
+                            .disabled(self.sandbox_busy || self.apply_busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_all_strategies(cx))),
+                    ),
+            )
+            .children(self.sandbox_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .child(
+                Label::new(
+                    "Isolated checks use a temporary network namespace; the running service is untouched",
+                )
+                .text_xs()
+                .text_color(muted),
+            )
+            .into_any_element()
+    }
+
+    /// Repository loader kept compact above the preset grid.
+    pub(crate) fn render_git_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                Label::new("Load a set from a git repository")
+                    .text_xs()
+                    .text_color(muted),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.repo_url)))
+                    .child(
+                        Button::new("strategy-fetch")
+                            .label("Load")
+                            .secondary()
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.load_strategies_from_repo(cx)),
+                            ),
+                    ),
+            )
+            .children(self.strategy_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .into_any_element()
+    }
+
+    /// Full expanded options for the selected preset.
+    pub(crate) fn render_strategy_details(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mono = self.mono(cx);
+        let muted = cx.theme().muted_foreground;
+
+        let Some(strategy) = self
+            .selected_strategy
+            .as_ref()
+            .and_then(|id| self.strategies.iter().find(|strategy| &strategy.id == id))
+        else {
+            return div()
+                .w_full()
+                .flex_shrink_0()
+                .child(
+                    Label::new("Select a preset to inspect its nfqws2 options")
+                        .text_xs()
+                        .text_color(muted),
+                )
+                .into_any_element();
+        };
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Label::new(strategy.name.clone())
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted),
+                    )
+                    .child(
+                        Label::new("expanded nfqws2 options")
+                            .text_xs()
+                            .text_color(muted),
+                    ),
+            )
+            .child(
+                div()
+                    .id("strategy-args")
+                    .h(px(96.))
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        Label::new(strategy.expand_args(&self.engine))
+                            .text_xs()
+                            .font_family(mono)
+                            .text_color(cx.theme().foreground),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// One preset card with its own isolated check button and status.
+    pub(crate) fn render_strategy_card(
+        &self,
+        strategy: &Strategy,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self.selected_strategy.as_deref() == Some(strategy.id.as_str());
+        let mono = self.mono(cx);
+        let muted = cx.theme().muted_foreground;
+        let (status_text, status_color) = match self.sandbox_checks.get(&strategy.id) {
+            Some(CheckUi::Running) => ("checking…".to_string(), muted),
+            Some(CheckUi::Done { ok, total }) if ok == total => {
+                (format!("{ok}/{total} OK"), cx.theme().success)
+            }
+            Some(CheckUi::Done { ok, total }) => (format!("{ok}/{total} OK"), cx.theme().danger),
+            Some(CheckUi::Failed(_)) => ("failed".to_string(), cx.theme().danger),
+            None => ("—".to_string(), muted),
+        };
+        let failure = match self.sandbox_checks.get(&strategy.id) {
+            Some(CheckUi::Failed(message)) => Some(shorten(message, 110)),
+            _ => None,
+        };
+        let select_id = strategy.id.clone();
+        let check_id = strategy.id.clone();
+        let switch_id = strategy.id.clone();
+        let applying = self.apply_target.as_deref() == Some(strategy.id.as_str());
+
+        div()
+            .id(format!("strategy-card-{}", strategy.id))
+            .v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
+            .bg(cx.theme().muted)
+            .on_click(cx.listener(move |this, _, _, cx| this.select_strategy(&select_id, cx)))
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        Label::new(strategy.name.clone())
+                            .text_sm()
+                            .font_medium()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    )
+                    .child(
+                        Label::new(status_text)
+                            .text_xs()
+                            .text_color(status_color)
+                            .whitespace_nowrap(),
+                    ),
+            )
+            .child(
+                Label::new(strategy.description.clone())
+                    .text_xs()
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+            .child(
+                Label::new(strategy.args_preview(74))
+                    .text_xs()
+                    .font_family(mono)
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+            .children(failure.map(|message| {
+                Label::new(message)
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+            }))
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new(format!("check-{}", strategy.id))
+                            .label("Check")
+                            .small()
+                            .ghost()
+                            .disabled(self.sandbox_busy || self.apply_busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.check_strategy(&check_id, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(format!("switch-{}", strategy.id))
+                            .label(if applying { "Switching…" } else { "Switch" })
+                            .small()
+                            .secondary()
+                            .loading(applying)
+                            .disabled(self.apply_busy || self.sandbox_busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.apply_strategy(&switch_id, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}

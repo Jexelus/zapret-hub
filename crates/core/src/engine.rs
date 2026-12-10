@@ -1,0 +1,167 @@
+use crate::prelude::*;
+use crate::*;
+
+/// Descriptive configuration of a DPI bypass engine.
+///
+/// The built-in [`Engine::system_zapret2`] mirrors a system installation. A
+/// bundled engine is discovered from `engines/<id>/engine.conf`, and the same
+/// manifest format can describe a different engine later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Engine {
+    /// Stable identifier, also the directory name under `engines/`.
+    pub id: String,
+    /// Human-readable name shown in the UI.
+    pub name: String,
+    /// systemd unit that runs the engine.
+    pub service: String,
+    /// Process name used by `pgrep -x`.
+    pub process: String,
+    /// Binary invoked for the version probe.
+    pub binary: PathBuf,
+    /// Arguments passed to the binary for the version probe.
+    pub version_args: Vec<String>,
+    /// Config file shown in the UI.
+    pub config: PathBuf,
+    /// Directory that contains `engine.conf` and the bundled strategies.
+    pub root: PathBuf,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::system_zapret2()
+    }
+}
+
+impl Engine {
+    /// The system-installed zapret2 layout used when no bundle is found.
+    pub fn system_zapret2() -> Self {
+        Self {
+            id: "zapret2".to_string(),
+            name: "zapret2".to_string(),
+            service: "zapret2".to_string(),
+            process: "nfqws2".to_string(),
+            binary: PathBuf::from(SYSTEM_VERSION_BIN),
+            version_args: vec!["--version".to_string()],
+            config: PathBuf::from(SYSTEM_CONFIG_PATH),
+            root: PathBuf::from("/opt/zapret2"),
+        }
+    }
+
+    /// Parses an engine manifest.
+    ///
+    /// Format: one `key = value` per line, `#` starts a comment line. Required
+    /// keys are `id`, `service`, `process` and `binary`; `name` defaults to
+    /// `id`, `version_args` to `--version`, and `config` to `<dir>/config`.
+    /// Relative `binary` and `config` paths resolve against `dir`.
+    pub fn from_manifest(text: &str, dir: &Path) -> Option<Self> {
+        let mut id = None;
+        let mut name = None;
+        let mut service = None;
+        let mut process = None;
+        let mut binary = None;
+        let mut version_args = None;
+        let mut config = None;
+
+        let lines = logical_lines(text);
+        for line in &lines {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = strip_quotes(value.trim());
+            match key.trim() {
+                "id" => id = Some(value),
+                "name" => name = Some(value),
+                "service" => service = Some(value),
+                "process" => process = Some(value),
+                "binary" => binary = Some(value),
+                "version_args" => version_args = Some(value),
+                "config" => config = Some(value),
+                _ => {}
+            }
+        }
+
+        let id = id?;
+        let service = service?;
+        let process = process?;
+        let binary = binary?;
+        let name = name.unwrap_or(id);
+
+        Some(Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            service: service.to_string(),
+            process: process.to_string(),
+            binary: resolve_path(binary, dir),
+            version_args: version_args
+                .map(|args| args.split_whitespace().map(str::to_string).collect())
+                .unwrap_or_else(|| vec!["--version".to_string()]),
+            config: resolve_path(config.unwrap_or("config"), dir),
+            root: dir.to_path_buf(),
+        })
+    }
+
+    /// Directory holding this engine's bundled and downloaded strategies.
+    pub fn strategy_dir(&self) -> PathBuf {
+        self.root.join("strategies")
+    }
+
+    /// Directory holding the default strategy-check target list.
+    pub fn check_dir(&self) -> PathBuf {
+        self.root.join("check")
+    }
+
+    /// Loads `<engine_dir>/engine.conf`.
+    pub fn load_from_dir(engine_dir: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(engine_dir.join("engine.conf")).ok()?;
+        Self::from_manifest(&text, engine_dir)
+    }
+
+    /// Loads the selected engine from `root/<id>/engine.conf` in the first root
+    /// that has it.
+    pub fn discover_from(roots: &[PathBuf], id: &str) -> Option<Self> {
+        roots
+            .iter()
+            .find_map(|root| Self::load_from_dir(&root.join(id)))
+    }
+
+    /// Finds the engine to run.
+    ///
+    /// Selection order: `ZAPRET_HUB_ENGINE` (default `zapret2`), then the
+    /// bundle at `$ZAPRET_HUB_ENGINE_DIR`, next to the executable, and finally
+    /// in the source tree. Falls back to [`Self::system_zapret2`].
+    pub fn discover() -> Self {
+        let selected = std::env::var("ZAPRET_HUB_ENGINE")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "zapret2".to_string());
+
+        Self::discover_from(&Self::bundle_roots(), &selected).unwrap_or_else(Self::system_zapret2)
+    }
+
+    pub(crate) fn bundle_roots() -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Ok(dir) = std::env::var("ZAPRET_HUB_ENGINE_DIR")
+            && !dir.trim().is_empty()
+        {
+            roots.push(PathBuf::from(dir));
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+        {
+            roots.push(parent.join("engines"));
+        }
+        // The bundle lives at the workspace root during `cargo run`, while
+        // this crate's manifest directory is `crates/core`.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        roots.push(manifest.join("engines"));
+        if let Some(workspace) = manifest.parent().and_then(Path::parent) {
+            roots.push(workspace.join("engines"));
+        }
+        roots
+    }
+}

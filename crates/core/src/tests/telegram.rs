@@ -1,0 +1,264 @@
+use super::common::*;
+use super::*;
+
+#[test]
+fn tg_proxy_config_roundtrip_and_validation() {
+    let config = TgProxyConfig {
+        host: "127.0.0.1".into(),
+        port: 1443,
+        secret: "0123456789abcdef0123456789abcdef".into(),
+        fake_tls_domain: "example.com".into(),
+    };
+    assert_eq!(TgProxyConfig::parse(&config.render()), config);
+    assert!(config.validate().is_ok());
+    assert!(
+        TgProxyConfig {
+            port: 0,
+            ..config.clone()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        TgProxyConfig {
+            secret: "xyz".into(),
+            ..config.clone()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        TgProxyConfig {
+            host: String::new(),
+            ..config
+        }
+        .validate()
+        .is_err()
+    );
+
+    let parsed = TgProxyConfig::parse(
+        "host = 0.0.0.0\nport = 2050\nsecret = \"0123456789abcdef0123456789abcdef\"\n",
+    );
+    assert_eq!(parsed.host, "0.0.0.0");
+    assert_eq!(parsed.port, 2050);
+    assert_eq!(parsed.secret.len(), 32);
+}
+
+#[test]
+fn tg_proxy_load_generates_a_secret() {
+    let dir =
+        std::env::temp_dir().join(format!("zapret-hub-tg-config-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("tg-proxy.conf");
+
+    let config = load_tg_proxy_config(&path);
+    assert!(config.validate().is_ok());
+    assert_eq!(config.secret.len(), 32);
+    assert!(path.is_file());
+    assert_eq!(load_tg_proxy_config(&path), config);
+
+    let secret = random_secret();
+    assert_eq!(secret.len(), 32);
+    assert!(secret.chars().all(|ch| ch.is_ascii_hexdigit()));
+    assert_ne!(secret, random_secret());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tg_proxy_args_and_link() {
+    let config = TgProxyConfig {
+        host: "127.0.0.1".into(),
+        port: 1443,
+        secret: "0123456789abcdef0123456789abcdef".into(),
+        fake_tls_domain: String::new(),
+    };
+    assert_eq!(
+        tg_proxy_args(&config),
+        vec![
+            "-m",
+            "proxy.tg_ws_proxy",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "1443",
+            "--secret",
+            "0123456789abcdef0123456789abcdef",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        tg_proxy_link(&config),
+        "tg://proxy?server=127.0.0.1&port=1443&secret=dd0123456789abcdef0123456789abcdef"
+    );
+
+    let fake = TgProxyConfig {
+        fake_tls_domain: "example.com".into(),
+        ..config.clone()
+    };
+    assert!(tg_proxy_link(&fake).starts_with(
+        "tg://proxy?server=127.0.0.1&port=1443&secret=ee0123456789abcdef0123456789abcdef"
+    ));
+    assert!(
+        tg_proxy_args(&fake)
+            .ends_with(&["--fake-tls-domain".to_string(), "example.com".to_string()])
+    );
+
+    let any = TgProxyConfig {
+        host: "0.0.0.0".into(),
+        ..config
+    };
+    assert!(tg_proxy_link(&any).contains("server=127.0.0.1"));
+}
+
+#[test]
+fn tg_proxy_paths_and_setup_commands() {
+    assert_eq!(
+        tg_proxy_bundle(&custom_engine()),
+        Path::new("/bundle/engines/tg-ws-proxy")
+    );
+
+    let venv = Path::new("/data/venv");
+    let bundle = Path::new("/bundle/tg-ws-proxy");
+    let uv = tg_proxy_setup_commands(venv, bundle, true);
+    assert_eq!(
+        uv[0],
+        ["uv", "venv", "--allow-existing", "--quiet", "/data/venv"]
+    );
+    assert_eq!(&uv[1][..4], ["uv", "pip", "install", "--quiet"]);
+    assert!(uv[1].contains(&"/data/venv/bin/python".to_string()));
+    assert!(uv[1].contains(&"/bundle/tg-ws-proxy/requirements.txt".to_string()));
+
+    let fallback = tg_proxy_setup_commands(venv, bundle, false);
+    assert_eq!(fallback[0], ["python3", "-m", "venv", "/data/venv"]);
+    assert_eq!(fallback[1][0], "/data/venv/bin/python");
+
+    let dir = std::env::temp_dir().join(format!("zapret-hub-tg-ready-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bundle = dir.join("bundle");
+    let venv = dir.join("venv");
+    std::fs::create_dir_all(bundle.join("proxy")).unwrap();
+    std::fs::create_dir_all(venv.join("bin")).unwrap();
+    std::fs::write(bundle.join("proxy/tg_ws_proxy.py"), b"").unwrap();
+    std::fs::write(venv.join("bin/python"), b"").unwrap();
+    assert!(tg_proxy_ready(&bundle, &venv));
+    std::fs::remove_file(bundle.join("proxy/tg_ws_proxy.py")).unwrap();
+    assert!(!tg_proxy_ready(&bundle, &venv));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn log_buffer_is_bounded() {
+    let mut buffer = LogBuffer::new(2);
+    assert!(buffer.is_empty());
+    buffer.push("one");
+    buffer.push("two");
+    buffer.push("three");
+    assert_eq!(buffer.len(), 2);
+    assert_eq!(buffer.joined(), "two\nthree");
+    assert_eq!(buffer.lines().collect::<Vec<_>>(), vec!["two", "three"]);
+    buffer.clear();
+    assert!(buffer.is_empty());
+}
+
+fn temp_proc_dir() -> PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "zapret-hub-tg-proc-{}-{unique}",
+        std::process::id()
+    ))
+}
+
+fn write_cmdline(root: &Path, pid: &str, args: &[&str]) {
+    let dir = root.join(pid);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cmdline"), args.join("\0")).unwrap();
+}
+
+fn tg_config(port: u16, secret: &str) -> TgProxyConfig {
+    TgProxyConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        secret: secret.to_string(),
+        fake_tls_domain: String::new(),
+    }
+}
+
+#[test]
+fn find_tg_proxy_matches_module_port_and_secret() {
+    let root = temp_proc_dir();
+    let secret = "ab".repeat(16);
+    let config = tg_config(1443, &secret);
+    write_cmdline(
+        &root,
+        "111",
+        &[
+            "/venv/bin/python",
+            "-m",
+            "proxy.tg_ws_proxy",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "1443",
+            "--secret",
+            &secret,
+        ],
+    );
+    write_cmdline(
+        &root,
+        "222",
+        &[
+            "python",
+            "-m",
+            "proxy.tg_ws_proxy",
+            "--port",
+            "2443",
+            "--secret",
+            &secret,
+        ],
+    );
+    write_cmdline(
+        &root,
+        "333",
+        &[
+            "python",
+            "-m",
+            "proxy.tg_ws_proxy",
+            "--port",
+            "1443",
+            "--secret",
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        ],
+    );
+
+    assert_eq!(find_tg_proxy_in(&root, &config), Some(111));
+    assert_eq!(
+        find_tg_proxy_in(&root, &tg_config(2443, &secret)),
+        Some(222)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn find_tg_proxy_ignores_unrelated_processes() {
+    let root = temp_proc_dir();
+    let secret = "ab".repeat(16);
+    let config = tg_config(1443, &secret);
+    write_cmdline(&root, "444", &["python", "-m", "http.server", "1443"]);
+    write_cmdline(
+        &root,
+        "445",
+        &["python", "script.py", "--port", "1443", "--secret", &secret],
+    );
+    std::fs::create_dir_all(root.join("not-a-pid")).unwrap();
+    std::fs::create_dir_all(root.join("446")).unwrap();
+    std::fs::write(root.join("446/cmdline"), b"").unwrap();
+
+    assert_eq!(find_tg_proxy_in(&root, &config), None);
+    let _ = std::fs::remove_dir_all(&root);
+}

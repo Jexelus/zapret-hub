@@ -12,15 +12,19 @@ MTProto WebSocket-прокси `tg-ws-proxy` для Telegram.
 
 ## Структура
 
-- `src/main.rs` — только UI: окно, отрисовка, фоновая задача автообновления.
+- `src/main.rs` — точка входа: single-instance сокет, запуск трея и окна.
+- `src/app/` — UI по модулям: `mod.rs` (состояние `ZapretHub` и конструктор),
+  `engine.rs`, `strategies.rs`, `hosts.rs`, `telegram.rs`, `settings.rs`,
+  `shell.rs` (сайдбар и `Render`), `tray_actions.rs`, `tasks.rs` (блокирующая
+  работа), `hypr.rs` (Hyprland), `check_modal.rs` (модалка проверки) и
+  `model.rs`; общие импорты — `prelude.rs`.
 - `src/tray.rs` — тонкие адаптеры StatusNotifierItem/DBusMenu для системного
   трея; меню и его действия описаны в ядре.
-- `crates/core/` (`zapret-hub-core`) — вся логика без зависимостей от GPUI:
-  запуск команд через `CommandRunner`, парсинг вывода, сборка `ZapretStatus`,
-  управление сервисом, стратегии, кэш git, проверка целей (curl/ping),
-  подготовка изолированных проверок, форматирование подписей, модель меню
-  трея, настройки Telegram-прокси, настройки и single-instance сокет. Здесь
-  же живут unit-тесты.
+- `crates/core/` (`zapret-hub-core`) — логика без зависимостей от GPUI по
+  модулям: `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
+  `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
+  `tray`/`theme`, `telegram`; unit-тесты — в `tests/` (по модулям, общие
+  заглушки в `tests/common.rs`).
 - `engines/tg-ws-proxy/` — вендоренный пакет Flowseal `tg-ws-proxy` (MIT),
   который запускает вкладка **Telegram**.
 - `AGENTS.md` — этот файл.

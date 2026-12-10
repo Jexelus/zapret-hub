@@ -1,0 +1,41 @@
+//! Shared imports for the application modules.
+//!
+//! Every `app::*` module starts with `use crate::app::prelude::*;`, which keeps
+//! the per-module import lists short and identical to the old single-file
+//! layout.
+
+pub(crate) use std::collections::HashMap;
+pub(crate) use std::io::{BufRead, BufReader};
+pub(crate) use std::path::{Path, PathBuf};
+pub(crate) use std::process::{Child, Command, Stdio};
+pub(crate) use std::sync::atomic::{AtomicBool, Ordering};
+pub(crate) use std::sync::{Arc, Mutex};
+pub(crate) use std::time::Instant;
+
+pub(crate) use gpui_kit::base::StyledExt;
+pub(crate) use gpui_kit::component::{
+    ActiveTheme, Disableable, Selectable, Sizable, Theme, ThemeMode,
+    button::{Button, ButtonGroup, ButtonVariants},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    label::Label,
+    scroll::ScrollableElement,
+    spinner::Spinner,
+    switch::Switch,
+};
+pub(crate) use gpui_kit::*;
+pub(crate) use zapret_hub_core::{
+    ActiveStrategy, AppSettings, CHECK_TIMEOUT_SECS, CheckProtocol, CheckStatus, CheckTarget,
+    CommandRunner, Engine, HostList, LogBuffer, PingStatus, REFRESH_INTERVAL, SandboxLine,
+    SandboxProbe, ServiceAction, Strategy, SystemCommands, TRAFFIC_HISTORY_LEN, Tab, TgProxyConfig,
+    ThemePreference, TrafficPoint, TrafficTelemetry, TrayAction, TrayState, TrayStrategy,
+    ZapretStatus, control_service_privileged, copy_engine_runtime, discover_host_lists,
+    engine_at_root, fetch_strategy_repo, find_tg_proxy, format_rate, host_list_meta,
+    load_strategies, load_tg_proxy_config, merge_strategies, mirror_host_list, parse_apply_output,
+    parse_check_targets, parse_hypr_workspace_name, parse_sandbox_output, prepare_sandbox,
+    probe_ping, probe_target, random_secret, read_active_strategy, read_host_list, read_settings,
+    read_traffic_counters, settings_path, short_version, strategy_cache_root,
+    strategy_install_root, strategy_repo_dir, strategy_repo_search_dir, system_binary_dir,
+    tg_proxy_args, tg_proxy_bundle, tg_proxy_config_path, tg_proxy_link, tg_proxy_python,
+    tg_proxy_ready, tg_proxy_setup_commands, tg_proxy_venv, write_host_list, write_settings,
+    write_strategy_args, write_tg_proxy_config,
+};
