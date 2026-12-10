@@ -20,6 +20,7 @@ jobs:
   core:
     name: Core logic
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -37,16 +38,19 @@ jobs:
 
   gui:
     name: GUI build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: System dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             build-essential \
             pkg-config \
-            libfreetype-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb1-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@stable

@@ -6,8 +6,12 @@ zapret2.
 
 ### Установка
 
-1. Скачайте `zapret-hub-0.1.0-linux-x86_64.tar.gz` и проверьте контрольную сумму
-   из `.sha256`.
+1. Скачайте `zapret-hub-0.1.0-linux-x86_64.tar.gz` и проверьте контрольную сумму:
+
+   ```bash
+   sha256sum -c zapret-hub-0.1.0-linux-x86_64.tar.gz.sha256
+   ```
+
 2. Распакуйте архив:
 
    ```bash
@@ -25,7 +29,7 @@ zapret2.
 
 ### Требования
 
-- Linux x86_64 с systemd;
+- Linux x86_64 с systemd (glibc 2.35 или новее, как в Ubuntu 22.04);
 - Wayland или X11;
 - `nftables` или `iptables` для zapret2;
 - права root для установки/управления сервисом: приложение использует

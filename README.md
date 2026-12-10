@@ -3,6 +3,8 @@
 Небольшое десктопное приложение (Rust + [GPUI Kit](https://gpui-kit.com)) для
 управления [zapret2](https://github.com/bol-van/zapret2) на Linux.
 
+[![CI](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml)
+
 [English version](README.en.md)
 
 ## Скриншоты
@@ -92,6 +94,24 @@ tray**: когда он включён, закрытие окна оставля
 трее.
 
 ## Запуск
+
+### Из релиза
+
+Готовые сборки лежат в [Releases](https://github.com/Jexelus/zapret-hub/releases).
+Архив `zapret-hub-<version>-linux-x86_64.tar.gz` уже содержит бинарник и каталог
+`engines/`:
+
+```bash
+tar -xzf zapret-hub-0.1.0-linux-x86_64.tar.gz
+cd zapret-hub-0.1.0-linux-x86_64
+./zapret-hub
+```
+
+Требуется Linux x86_64 с systemd и Wayland или X11. Для установки и управления
+сервисом нужны права root: приложение использует `sudo -n`, при недоступности —
+`pkexec`. Контрольная сумма архива лежит рядом в файле `.sha256`.
+
+### Из исходников
 
 ```bash
 cd ~/Projects/zapret-hub

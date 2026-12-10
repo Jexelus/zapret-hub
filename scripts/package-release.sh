@@ -9,6 +9,14 @@ set -eu
 VERSION=${1:?usage: package-release.sh <version> [output-dir] [binary]}
 OUT=${2:-dist}
 BIN=${3:-target/release/zapret-hub}
+
+case "$VERSION" in
+  *[!0-9A-Za-z._-]*)
+    echo "invalid version: $VERSION" >&2
+    exit 1
+    ;;
+esac
+
 NAME="zapret-hub-${VERSION}-linux-x86_64"
 STAGE="$OUT/$NAME"
 

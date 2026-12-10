@@ -7,28 +7,44 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  release:
     name: Build and publish
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: System dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             build-essential \
             pkg-config \
+            libfontconfig1-dev \
             libfreetype6-dev \
+            libxcb1-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
+      - name: Check tag matches Cargo version
+        run: |
+          version=$(cargo pkgid -p zapret-hub | sed 's/.*#//')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo version $version" >&2
+            exit 1
+          fi
+      - name: Tests
+        run: cargo test -p zapret-hub-core --locked
       - name: Build
         run: cargo build --release --locked
       - name: Package
@@ -36,8 +52,11 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          name: zapret-hub ${{ github.ref_name }}
+          body_path: .github/release-notes.md
           files: |
             dist/*.tar.gz
             dist/*.sha256
-          body_path: .github/release-notes.md
           fail_on_unmatched_files: true
+          draft: false
+          prerelease: false

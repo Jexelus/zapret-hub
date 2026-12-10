@@ -3,6 +3,8 @@
 A small desktop app (Rust + [GPUI Kit](https://gpui-kit.com)) that manages
 [zapret2](https://github.com/bol-van/zapret2) on Linux.
 
+[![CI](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml)
+
 [Русская версия](README.md)
 
 ## Screenshots
@@ -92,6 +94,25 @@ tray** switch: when enabled, closing the window keeps the app running in the
 system tray instead of quitting.
 
 ## Run
+
+### From a release
+
+Prebuilt archives are published on the
+[Releases](https://github.com/Jexelus/zapret-hub/releases) page. The
+`zapret-hub-<version>-linux-x86_64.tar.gz` archive already contains the binary
+and the `engines/` directory:
+
+```bash
+tar -xzf zapret-hub-0.1.0-linux-x86_64.tar.gz
+cd zapret-hub-0.1.0-linux-x86_64
+./zapret-hub
+```
+
+It requires Linux x86_64 with systemd and Wayland or X11. Installing and
+controlling the service needs root: the app uses `sudo -n` and falls back to
+`pkexec`. The archive checksum is published next to it in a `.sha256` file.
+
+### From source
 
 ```bash
 cd ~/Projects/zapret-hub
