@@ -1,21 +1,23 @@
+use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
-    ActiveTheme, Selectable, Theme, ThemeMode,
+    ActiveTheme, Selectable, Sizable, Theme, ThemeMode,
     button::{Button, ButtonGroup, ButtonVariants},
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
     scroll::ScrollableElement,
 };
 use gpui_kit::*;
 use zapret_hub_core::{
-    CHECK_TIMEOUT_SECS, CheckProtocol, CheckStatus, CheckTarget, Engine, PingStatus,
+    CHECK_TIMEOUT_SECS, CheckProtocol, CheckStatus, CheckTarget, Engine, HostList, PingStatus,
     REFRESH_INTERVAL, ServiceAction, Strategy, SystemCommands, TRAFFIC_HISTORY_LEN, Tab,
     ThemePreference, TrafficPoint, TrafficTelemetry, ZapretStatus, control_service,
-    fetch_strategy_repo, format_rate, load_strategies, merge_strategies, parse_check_targets,
-    probe_ping, probe_target, read_traffic_counters, short_version, strategy_cache_root,
-    strategy_repo_dir, strategy_repo_search_dir,
+    discover_host_lists, fetch_strategy_repo, format_rate, host_list_meta, load_strategies,
+    merge_strategies, parse_check_targets, probe_ping, probe_target, read_host_list,
+    read_traffic_counters, short_version, strategy_cache_root, strategy_repo_dir,
+    strategy_repo_search_dir, validate_strategy, write_host_list,
 };
 
 /// A one-line success or failure message shown under a control group.
@@ -31,6 +33,22 @@ struct TargetRow {
     tls12: Option<CheckStatus>,
     tls13: Option<CheckStatus>,
     ping: Option<PingStatus>,
+}
+
+/// Per-strategy validation state shown on the card.
+#[derive(Clone)]
+enum ValidationUi {
+    Running,
+    Ok,
+    Failed(String),
+}
+
+fn shorten(text: &str, max: usize) -> String {
+    let mut result: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        result.push('…');
+    }
+    result
 }
 
 /// Used when the engine bundle has no `check/targets.txt`.
@@ -81,6 +99,13 @@ struct ZapretHub {
     check_rows: Vec<TargetRow>,
     check_busy: bool,
     check_notice: Option<Notice>,
+    validation: HashMap<String, ValidationUi>,
+    validation_busy: bool,
+    validation_notice: Option<Notice>,
+    hosts_files: Vec<HostList>,
+    hosts_selected: Option<usize>,
+    hosts_editor: Entity<TextareaState>,
+    hosts_notice: Option<Notice>,
     _repo_events: Subscription,
     _appearance: Subscription,
     _ticker: Task<()>,
@@ -129,6 +154,20 @@ impl ZapretHub {
                 ping: None,
             })
             .collect();
+
+        let hosts_files = discover_host_lists(&engine);
+        let hosts_editor = cx.new(|cx| TextareaState::new(window, cx));
+        let hosts_selected = if hosts_files.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        if let Some(first) = hosts_files.first()
+            && let Ok(content) = read_host_list(&first.path)
+        {
+            hosts_editor.update(cx, |state, cx| state.set_value(content, window, cx));
+        }
+
         let probe_engine = engine.clone();
 
         let repo_url = cx.new(|cx| {
@@ -202,6 +241,13 @@ impl ZapretHub {
             check_rows,
             check_busy: false,
             check_notice: None,
+            validation: HashMap::new(),
+            validation_busy: false,
+            validation_notice: None,
+            hosts_files,
+            hosts_selected,
+            hosts_editor,
+            hosts_notice: None,
             _repo_events: repo_events,
             _appearance: appearance,
             _ticker: ticker,
@@ -291,6 +337,9 @@ impl ZapretHub {
                     Ok(remote) => {
                         let count = remote.len();
                         view.strategies = merge_strategies(remote, view.bundled_strategies.clone());
+                        let ids: Vec<String> =
+                            view.strategies.iter().map(|s| s.id.clone()).collect();
+                        view.validation.retain(|id, _| ids.contains(id));
                         view.strategy_notice = Some(Notice {
                             ok: true,
                             text: format!("Loaded {count} strategies from the repository"),
@@ -353,7 +402,202 @@ impl ZapretHub {
         .detach();
     }
 
-    /// Square status LED. The only saturated color in the chrome.
+    /// Validates one preset with `nfqws2 --dry-run` in the background.
+    fn validate_one(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.validation_busy {
+            return;
+        }
+        let Some(strategy) = self
+            .strategies
+            .iter()
+            .find(|strategy| strategy.id == id)
+            .cloned()
+        else {
+            return;
+        };
+
+        self.validation_busy = true;
+        self.validation
+            .insert(id.to_string(), ValidationUi::Running);
+        self.validation_notice = Some(Notice {
+            ok: true,
+            text: format!("Validating {}…", strategy.name),
+        });
+        cx.notify();
+
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { validate_strategy(&SystemCommands, &engine, &strategy) },
+                )
+                .await;
+            this.update(cx, |view, cx| {
+                view.validation_busy = false;
+                view.validation.insert(
+                    result.id.clone(),
+                    if result.ok {
+                        ValidationUi::Ok
+                    } else {
+                        ValidationUi::Failed(result.message.clone())
+                    },
+                );
+                view.validation_notice = Some(Notice {
+                    ok: result.ok,
+                    text: format!("{}: {}", result.id, result.message),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Validates every preset one after another, updating each card as it goes.
+    fn validate_all(&mut self, cx: &mut Context<Self>) {
+        if self.validation_busy || self.strategies.is_empty() {
+            return;
+        }
+
+        self.validation_busy = true;
+        for strategy in &self.strategies {
+            self.validation
+                .insert(strategy.id.clone(), ValidationUi::Running);
+        }
+        let total = self.strategies.len();
+        self.validation_notice = Some(Notice {
+            ok: true,
+            text: format!("Validating 0/{total}…"),
+        });
+        cx.notify();
+
+        let engine = self.engine.clone();
+        let strategies = self.strategies.clone();
+        cx.spawn(async move |this, cx| {
+            let mut valid = 0;
+            for (index, strategy) in strategies.into_iter().enumerate() {
+                let engine = engine.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        validate_strategy(&SystemCommands, &engine, &strategy)
+                    })
+                    .await;
+                if result.ok {
+                    valid += 1;
+                }
+                let done = index + 1;
+
+                this.update(cx, |view, cx| {
+                    view.validation.insert(
+                        result.id.clone(),
+                        if result.ok {
+                            ValidationUi::Ok
+                        } else {
+                            ValidationUi::Failed(result.message.clone())
+                        },
+                    );
+                    view.validation_notice = Some(Notice {
+                        ok: true,
+                        text: format!("Validating {done}/{total}… {valid} valid"),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            }
+
+            this.update(cx, |view, cx| {
+                view.validation_busy = false;
+                view.validation_notice = Some(Notice {
+                    ok: valid == total,
+                    text: format!("{valid} of {total} presets valid"),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn select_host_list(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.hosts_files.get(index).map(|file| file.path.clone()) else {
+            return;
+        };
+        self.hosts_selected = Some(index);
+
+        match read_host_list(&path) {
+            Ok(content) => {
+                self.hosts_editor
+                    .update(cx, |state, cx| state.set_value(content, window, cx));
+                self.hosts_notice = None;
+            }
+            Err(err) => {
+                self.hosts_notice = Some(Notice {
+                    ok: false,
+                    text: err,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_host_list(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.hosts_selected else {
+            return;
+        };
+        let Some(path) = self.hosts_files.get(index).map(|file| file.path.clone()) else {
+            return;
+        };
+        let content = self.hosts_editor.read(cx).value().to_string();
+
+        match write_host_list(&path, &content) {
+            Ok(()) => {
+                if let Some(meta) = host_list_meta(&path) {
+                    self.hosts_files[index] = meta;
+                }
+                self.hosts_notice = Some(Notice {
+                    ok: true,
+                    text: format!("Saved {}", shorten(&path.to_string_lossy(), 80)),
+                });
+            }
+            Err(err) => {
+                self.hosts_notice = Some(Notice {
+                    ok: false,
+                    text: err,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn reload_host_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.hosts_selected {
+            self.select_host_list(index, window, cx);
+        }
+    }
+
+    fn refresh_host_lists(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected_name = self
+            .hosts_selected
+            .and_then(|index| self.hosts_files.get(index))
+            .map(|file| file.name.clone());
+
+        self.hosts_files = discover_host_lists(&self.engine);
+        let index = selected_name
+            .and_then(|name| self.hosts_files.iter().position(|file| file.name == name))
+            .or_else(|| (!self.hosts_files.is_empty()).then_some(0));
+
+        match index {
+            Some(index) => self.select_host_list(index, window, cx),
+            None => {
+                self.hosts_selected = None;
+                self.hosts_notice = Some(Notice {
+                    ok: false,
+                    text: "No host list files found".to_string(),
+                });
+                cx.notify();
+            }
+        }
+    }
     fn dot(&self, cx: &Context<Self>) -> Div {
         div().size(px(8.)).rounded_sm().bg(if self.status.active {
             cx.theme().success
@@ -590,41 +834,318 @@ impl ZapretHub {
             .min_h_0()
             .gap_4()
             .child(
-                div().flex_1().min_h_0().overflow_hidden().child(
-                    div()
-                        .v_flex()
-                        .size_full()
-                        .gap_4()
-                        .child(self.render_traffic(cx))
-                        .child(self.render_service_card(cx))
-                        .overflow_y_scrollbar(),
-                ),
+                div()
+                    .id("engine-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .v_flex()
+                            .w_full()
+                            .gap_4()
+                            .child(self.render_traffic(cx))
+                            .child(self.render_service_card(cx))
+                            .child(self.render_check_card(cx)),
+                    )
+                    .overflow_y_scrollbar(),
             )
             .child(self.render_version_card(cx))
             .into_any_element()
     }
 
-    /// Strategy presets, the git loader and the active-engine target checks.
+    /// Strategy presets with per-card validation and a sequential batch check.
     fn render_strategies(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .h_flex()
+            .v_flex()
             .flex_1()
             .min_h_0()
-            .items_start()
             .gap_4()
+            .child(self.render_strategy_header(cx))
+            .child(self.render_git_card(cx))
+            .child(self.render_strategy_details(cx))
             .child(
                 div()
-                    .v_flex()
+                    .id("strategy-grid-scroll")
                     .flex_1()
-                    .min_w_0()
-                    .child(self.render_strategies_card(cx)),
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .v_flex()
+                            .w_full()
+                            .gap_3()
+                            .children(self.strategies.chunks(2).map(|pair| {
+                                let mut row = div().h_flex().w_full().items_stretch().gap_3();
+                                for strategy in pair {
+                                    row = row.child(self.render_strategy_card(strategy, cx));
+                                }
+                                if pair.len() == 1 {
+                                    row = row.child(div().flex_1());
+                                }
+                                row
+                            })),
+                    )
+                    .overflow_y_scrollbar(),
+            )
+            .into_any_element()
+    }
+
+    fn render_strategy_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let total = self.strategies.len();
+        let checked = self.validation.len();
+        let valid = self
+            .validation
+            .values()
+            .filter(|state| matches!(state, ValidationUi::Ok))
+            .count();
+        let muted = cx.theme().muted_foreground;
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_2()
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(Label::new("Strategies").text_sm().font_medium())
+                            .child(
+                                Label::new(format!(
+                                    "{total} presets · {valid} valid of {checked} checked"
+                                ))
+                                .text_xs()
+                                .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        Button::new("validate-all")
+                            .label(if self.validation_busy {
+                                "Checking…"
+                            } else {
+                                "Validate all"
+                            })
+                            .secondary()
+                            .on_click(cx.listener(|this, _, _, cx| this.validate_all(cx))),
+                    ),
+            )
+            .children(self.validation_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .child(
+                Label::new("Validation runs nfqws2 --dry-run; the running service is not touched")
+                    .text_xs()
+                    .text_color(muted),
+            )
+            .into_any_element()
+    }
+
+    /// Repository loader kept compact above the preset grid.
+    fn render_git_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                Label::new("Load a set from a git repository")
+                    .text_xs()
+                    .text_color(muted),
             )
             .child(
                 div()
-                    .v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_check_card(cx)),
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.repo_url)))
+                    .child(
+                        Button::new("strategy-fetch")
+                            .label("Load")
+                            .secondary()
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.load_strategies_from_repo(cx)),
+                            ),
+                    ),
+            )
+            .children(self.strategy_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .into_any_element()
+    }
+
+    /// Full expanded options for the selected preset.
+    fn render_strategy_details(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mono = self.mono(cx);
+        let muted = cx.theme().muted_foreground;
+
+        let Some(strategy) = self
+            .selected_strategy
+            .as_ref()
+            .and_then(|id| self.strategies.iter().find(|strategy| &strategy.id == id))
+        else {
+            return div()
+                .w_full()
+                .flex_shrink_0()
+                .child(
+                    Label::new("Select a preset to inspect its nfqws2 options")
+                        .text_xs()
+                        .text_color(muted),
+                )
+                .into_any_element();
+        };
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Label::new(strategy.name.clone())
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted),
+                    )
+                    .child(
+                        Label::new("expanded nfqws2 options")
+                            .text_xs()
+                            .text_color(muted),
+                    ),
+            )
+            .child(
+                div()
+                    .id("strategy-args")
+                    .h(px(96.))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        Label::new(strategy.expand_args(&self.engine))
+                            .text_xs()
+                            .font_family(mono)
+                            .text_color(cx.theme().foreground),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// One preset card with its own validation button and status.
+    fn render_strategy_card(&self, strategy: &Strategy, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.selected_strategy.as_deref() == Some(strategy.id.as_str());
+        let mono = self.mono(cx);
+        let muted = cx.theme().muted_foreground;
+        let (status_text, status_color) = match self.validation.get(&strategy.id) {
+            Some(ValidationUi::Running) => ("checking…", muted),
+            Some(ValidationUi::Ok) => ("valid", cx.theme().success),
+            Some(ValidationUi::Failed(_)) => ("invalid", cx.theme().danger),
+            None => ("—", muted),
+        };
+        let failure = match self.validation.get(&strategy.id) {
+            Some(ValidationUi::Failed(message)) => shorten(message, 110),
+            _ => String::new(),
+        };
+        let select_id = strategy.id.clone();
+        let validate_id = strategy.id.clone();
+
+        div()
+            .id(format!("strategy-card-{}", strategy.id))
+            .v_flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(150.))
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
+            .bg(cx.theme().muted)
+            .on_click(cx.listener(move |this, _, _, cx| this.select_strategy(&select_id, cx)))
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        Label::new(strategy.name.clone())
+                            .text_sm()
+                            .font_medium()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    )
+                    .child(
+                        Label::new(status_text)
+                            .text_xs()
+                            .text_color(status_color)
+                            .whitespace_nowrap(),
+                    ),
+            )
+            .child(
+                Label::new(strategy.description.clone())
+                    .text_xs()
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+            .child(
+                Label::new(strategy.args_preview(74))
+                    .text_xs()
+                    .font_family(mono)
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+            .child(
+                Label::new(failure)
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+            .child(
+                div().h_flex().w_full().justify_end().child(
+                    Button::new(format!("validate-{}", strategy.id))
+                        .label("Validate")
+                        .small()
+                        .secondary()
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.validate_one(&validate_id, cx)),
+                        ),
+                ),
             )
             .into_any_element()
     }
@@ -697,140 +1218,6 @@ impl ZapretHub {
                         cx.theme().danger
                     })
             }))
-            .into_any_element()
-    }
-
-    /// Bundled strategy presets plus a git repository loader.
-    fn render_strategies_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mono = self.mono(cx);
-        let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
-        let count = self.strategies.len();
-
-        div()
-            .v_flex()
-            .w_full()
-            .flex_shrink_0()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .border_1()
-            .border_color(border)
-            .bg(cx.theme().muted)
-            .child(
-                div()
-                    .h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(Label::new("Strategies").text_sm().font_medium())
-                    .child(
-                        Label::new(format!("{count} available"))
-                            .text_xs()
-                            .text_color(muted),
-                    ),
-            )
-            .child(
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .child(
-                        Label::new("Load a set from a git repository")
-                            .text_xs()
-                            .text_color(muted),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.repo_url)))
-                            .child(
-                                Button::new("strategy-fetch")
-                                    .label("Load")
-                                    .secondary()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.load_strategies_from_repo(cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .children(self.strategy_notice.iter().map(|notice| {
-                Label::new(notice.text.clone())
-                    .text_xs()
-                    .text_color(if notice.ok { muted } else { cx.theme().danger })
-            }))
-            .child(
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .children(self.strategies.iter().map(|strategy| {
-                        let selected =
-                            self.selected_strategy.as_deref() == Some(strategy.id.as_str());
-                        let id = strategy.id.clone();
-                        let button = Button::new(format!("strategy-{}", strategy.id))
-                            .ghost()
-                            .selected(selected)
-                            .w_full()
-                            .h(px(46.))
-                            .px_3()
-                            .child(
-                                div()
-                                    .v_flex()
-                                    .w_full()
-                                    .items_start()
-                                    .gap_1()
-                                    .child(Label::new(strategy.name.clone()).text_sm())
-                                    .child(
-                                        Label::new(strategy.args_preview(140))
-                                            .text_xs()
-                                            .font_family(mono.clone())
-                                            .text_color(muted)
-                                            .whitespace_nowrap()
-                                            .text_ellipsis(),
-                                    ),
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.select_strategy(&id, cx)),
-                            );
-                        if selected {
-                            button.bg(cx.theme().primary.opacity(0.12))
-                        } else {
-                            button
-                        }
-                    })),
-            )
-            .child(
-                div().v_flex().children(
-                    self.selected_strategy
-                        .as_ref()
-                        .and_then(|id| self.strategies.iter().find(|strategy| &strategy.id == id))
-                        .map(|strategy| {
-                            div()
-                                .v_flex()
-                                .gap_1()
-                                .p_3()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(border)
-                                .bg(cx.theme().background)
-                                .child(
-                                    Label::new(strategy.name.clone())
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(muted),
-                                )
-                                .child(
-                                    Label::new(strategy.expand_args(&self.engine))
-                                        .text_xs()
-                                        .font_family(mono.clone())
-                                        .text_color(cx.theme().foreground),
-                                )
-                                .into_any_element()
-                        }),
-                ),
-            )
             .into_any_element()
     }
 
@@ -1017,6 +1404,159 @@ impl ZapretHub {
             .into_any_element()
     }
 
+    /// Host and IP list files used by the engine, with a plain-text editor.
+    fn render_hosts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let selected_name = self
+            .hosts_selected
+            .and_then(|index| self.hosts_files.get(index))
+            .map(|file| file.name.clone());
+
+        div()
+            .h_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_4()
+            .child(
+                div()
+                    .v_flex()
+                    .w(px(230.))
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(Label::new("Files").text_sm().font_medium())
+                            .child(
+                                Button::new("hosts-refresh")
+                                    .label("Refresh")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.refresh_host_lists(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(div().v_flex().gap_1().children(
+                        self.hosts_files.iter().enumerate().map(|(index, file)| {
+                            let selected = self.hosts_selected == Some(index);
+                            let button = Button::new(format!("host-file-{}", file.name))
+                                .ghost()
+                                .selected(selected)
+                                .w_full()
+                                .h(px(46.))
+                                .px_3()
+                                .child(
+                                    div()
+                                        .v_flex()
+                                        .w_full()
+                                        .items_start()
+                                        .gap_1()
+                                        .child(Label::new(file.name.clone()).text_sm())
+                                        .child(
+                                            Label::new(format!(
+                                                "{} lines · {} B",
+                                                file.lines, file.bytes
+                                            ))
+                                            .text_xs()
+                                            .text_color(muted),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_host_list(index, window, cx)
+                                }));
+                            if selected {
+                                button.bg(cx.theme().primary.opacity(0.12))
+                            } else {
+                                button
+                            }
+                        }),
+                    ))
+                    .children(if self.hosts_files.is_empty() {
+                        Some(
+                            Label::new("No *.txt files in the engine list directory")
+                                .text_xs()
+                                .text_color(muted),
+                        )
+                    } else {
+                        None
+                    }),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap_3()
+                    .child(
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
+                            .child(
+                                Label::new(
+                                    selected_name
+                                        .clone()
+                                        .unwrap_or_else(|| "No file selected".to_string()),
+                                )
+                                .text_sm()
+                                .font_medium(),
+                            )
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("hosts-reload")
+                                            .label("Reload")
+                                            .small()
+                                            .ghost()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reload_host_list(window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("hosts-save")
+                                            .label("Save")
+                                            .secondary()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_host_list(cx)
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .children(self.hosts_notice.iter().map(|notice| {
+                        Label::new(notice.text.clone())
+                            .text_xs()
+                            .text_color(if notice.ok { muted } else { cx.theme().danger })
+                    }))
+                    .child(if self.hosts_selected.is_some() {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(Textarea::new(&self.hosts_editor).h(px(430.)))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                Label::new("Select a list file on the left")
+                                    .text_xs()
+                                    .text_color(muted),
+                            )
+                            .into_any_element()
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .v_flex()
@@ -1082,6 +1622,7 @@ impl ZapretHub {
             .child(match self.active_tab {
                 Tab::Engine => self.render_engine(cx),
                 Tab::Strategies => self.render_strategies(cx),
+                Tab::Hosts => self.render_hosts(cx),
                 Tab::Settings => self.render_settings(cx),
             })
             .into_any_element()

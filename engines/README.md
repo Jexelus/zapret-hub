@@ -79,11 +79,14 @@ plain paths, not placeholders.
 
 - `default.strategy`, `tls-only.strategy`, `http-only.strategy` — the upstream
   `config.default` profile set;
-- `flowseal-general.strategy`, `flowseal-alt3.strategy`,
-  `flowseal-alt11.strategy`, `flowseal-fake-tls-auto.strategy` — adapted from
+- `flowseal-general*.strategy` — all 24 `general*.bat` profile sets from
   [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
   (MIT). The provenance and the exact list of adaptations are in
   [`zapret2/SOURCE-flowseal.md`](zapret2/SOURCE-flowseal.md).
+
+Every preset is validated with `nfqws2 --dry-run --qnum=20000 <args>` before it
+is shown as valid. This loads the Lua helpers, blobs and lists but installs no
+firewall rule and does not touch the running service.
 
 The app also loads strategy sets from git. A repository may keep `*.strategy`
 files at its root or in a `strategies/` subdirectory; the subdirectory wins when
@@ -105,6 +108,13 @@ CloudflareDNS = "PING:1.1.1.1"
 Blank lines and lines starting with `#` are ignored. A URL target derives its
 ping host from the URL authority. A missing file falls back to a small built-in
 list in the app.
+
+## Host lists
+
+The **Hosts** tab reads and writes every `*.txt` file in `engines/<id>/lists/`
+(or `engines/<id>/ipset/` for a system install) through the same engine layout.
+Edits are written back to the file with a temporary-sibling rename so a crash
+cannot leave a half-written list behind.
 
 ## Discovery
 

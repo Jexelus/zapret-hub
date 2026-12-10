@@ -13,18 +13,23 @@ The **Engine settings** tab is the main dashboard:
 - **systemd controls**: `Start`, `Stop` and `Restart` run
   `systemctl <action> <unit>` on a background thread. Permission and polkit
   errors are reported inline instead of failing silently;
+- **target checks** for the running engine: HTTP, TLS 1.2, TLS 1.3 and ping
+  probes against the endpoints in `check/targets.txt`, with `OK` / `SSL` /
+  `UNSUP` / `ERROR` states for each target;
 - a full-width card pinned to the bottom with the loaded **version**, the active
   **config** path and the **last check** time;
 - auto-refresh every 2 s.
 
-The **Strategies** tab has two columns:
+The **Strategies** tab shows one card per preset:
 
-- **strategy presets** bundled with the app plus a git repository loader that
-  clones or updates a remote set into the user cache. Selecting a preset shows
-  its fully expanded `nfqws2` options;
-- **target checks**: HTTP, TLS 1.2, TLS 1.3 and ping probes against the
-  endpoints in `check/targets.txt`, with `OK` / `SSL` / `UNSUP` / `ERROR`
-  states for each target.
+- 27 bundled presets (three from upstream zapret2 and 24 from Flowseal), plus a
+  git repository loader that clones or updates a remote set into the user cache;
+- every card has its own **Validate** button. **Validate all** checks the presets
+  one after another and updates each card as it goes;
+- clicking a card shows its fully expanded `nfqws2` options.
+
+The **Hosts** tab lists the host and IP list files used by the strategy presets
+and opens any of them in a plain-text editor with `Save` and `Reload`.
 
 The **Settings** tab offers `System`, `Light` and `Dark` themes. The app starts
 in **System** mode, following the desktop's light/dark appearance (including
@@ -70,11 +75,12 @@ There are two groups of presets:
 
 - `default`, `tls-only`, `http-only` — taken from the upstream zapret2
   `config.default`;
-- `flowseal-*` — adapted from
+- 24 `flowseal-general*` presets — all the `general*.bat` profile sets from
   [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
-  (General, ALT3, ALT11 and Fake TLS Auto profile sets). Windows-only
-  `--wf-*` filters and game-filter profiles were removed, and list/Lua paths use
-  the `<LISTS>`, `<LUA>` and `<BIN>` placeholders.
+  (General, ALT, ALT2–ALT14, EXP, Fake TLS Auto, Simple Fake and their
+  variants). Windows-only `--wf-*` filters and game-filter profiles were
+  removed, and list/Lua paths use the `<LISTS>`, `<LUA>` and `<BIN>`
+  placeholders.
 
 The same directory layout also ships Flowseal's host lists (`lists/`), Lua
 helpers and fake-packet blobs (`lua/`, `bin/`) and the default target list
@@ -93,8 +99,8 @@ bundled set stays available.
 
 ## Target checks
 
-The **Run check** button in the Strategies tab probes every endpoint from
-`check/targets.txt`:
+The **Run check** button on the **Engine settings** tab probes every endpoint
+from `check/targets.txt`:
 
 - `NAME = "https://host"` entries get an HTTP/1.1, TLS 1.2 and TLS 1.3 `curl`
   request plus an ICMP ping;
@@ -105,9 +111,28 @@ DNS-hijack errors become `SSL`, unsupported curl/TLS options become `UNSUP`,
 successful requests become `OK`, everything else is `ERROR`. No proxy is used
 and every request has a 5 s timeout.
 
-Checks run against **the engine the service is running now**. Selecting a
-preset in the app does not apply it yet, so restart the unit with the desired
-strategy before running the checks.
+These checks run against **the engine the service is running now**.
+
+## Isolated strategy validation
+
+Each strategy card validates its preset with:
+
+```text
+nfqws2 --dry-run --qnum=20000 <expanded strategy options>
+```
+
+`--dry-run` parses every option, loads the Lua helpers and blobs, and verifies
+that all host lists and ipsets exist, then exits. It needs **no root**, installs
+**no firewall rule** and never touches the NFQUEUE, so the strategy that the
+service is currently running keeps working unchanged. This is why the batch
+button can validate all 27 presets safely and sequentially.
+
+A full connectivity test in isolation is the next step: run `nfqws2` and `curl`
+inside a separate network namespace or a rootless container, add a temporary
+nftables queue rule only there, and compare target results per preset. That
+needs `unshare` plus `slirp4netns`/`pasta`, or a container runtime with
+`NET_ADMIN`; the app currently reports the dry-run result and does not start
+such a sandbox automatically.
 
 ## Current scope
 
@@ -119,8 +144,7 @@ the systemd unit still starts zapret2 with its installed config.
 ## Roadmap
 
 - Apply a selected strategy by writing it into the zapret2 config.
-- Cycle presets automatically during target checks, like Flowseal's test
-  runner.
+- Run connectivity checks in an isolated network namespace or container.
 - Show recent `journalctl -u zapret2` lines.
 - Toggle individual profiles (Discord, QUIC, media ports).
 
@@ -157,11 +181,11 @@ GPUI, so it is slow).
 
 ## Layout
 
-- `src/main.rs` — the GPUI window, the sidebar/tab layout, the engine settings
-  and strategies pages, the settings page and the auto-refresh task.
+- `src/main.rs` — the GPUI window, the sidebar/tab layout, the engine settings,
+  strategies and hosts pages, the settings page and the auto-refresh task.
 - `crates/core/` (`zapret-hub-core`) — GPUI-free status probe, engine
-  discovery, service control, traffic telemetry, strategy parsing, git cache,
-  target checks, parsers, labels, the `Tab` and `ThemePreference` logic, and
-  their unit tests.
+  discovery, service control, traffic telemetry, strategy parsing and
+  validation, git cache, host lists, target checks, parsers, labels, the `Tab`
+  and `ThemePreference` logic, and their unit tests.
 - `engines/` — bundled DPI engines, their manifests, strategy presets, lists
   and check targets (default: `zapret2`).

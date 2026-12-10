@@ -4,7 +4,7 @@
 
 id = flowseal-general
 name = Flowseal General
-description = Universal profile set from Flowseal's general.bat
+description = Profile set from Flowseal's general.bat
 args = --lua-init=@<LUA>/blobs.lua --lua-init=@<LUA>/zapret-lib.lua --lua-init=@<LUA>/zapret-antidpi.lua \
     --template=i --ipset-exclude="<LISTS>/ipset-exclude.txt" --new --template=h \
     --hostlist-exclude="<LISTS>/list-exclude.txt" --import=i --new --name="Domain Quic" --filter-udp=443 \

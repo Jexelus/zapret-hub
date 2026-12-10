@@ -313,19 +313,22 @@ pub enum Tab {
     Engine,
     /// Strategy presets and active-engine target checks.
     Strategies,
+    /// Host and IP lists used by the engine.
+    Hosts,
     /// Appearance and other preferences.
     Settings,
 }
 
 impl Tab {
     /// All tabs, in the order they appear in the sidebar.
-    pub const ALL: [Self; 3] = [Self::Engine, Self::Strategies, Self::Settings];
+    pub const ALL: [Self; 4] = [Self::Engine, Self::Strategies, Self::Hosts, Self::Settings];
 
     /// Stable identifier for element ids.
     pub fn id(self) -> &'static str {
         match self {
             Self::Engine => "tab-engine",
             Self::Strategies => "tab-strategies",
+            Self::Hosts => "tab-hosts",
             Self::Settings => "tab-settings",
         }
     }
@@ -335,6 +338,7 @@ impl Tab {
         match self {
             Self::Engine => "Engine settings",
             Self::Strategies => "Strategies",
+            Self::Hosts => "Hosts",
             Self::Settings => "Settings",
         }
     }
@@ -344,6 +348,7 @@ impl Tab {
         match self {
             Self::Engine => "Traffic, service control and the loaded engine",
             Self::Strategies => "Presets, target checks and remote strategy sources",
+            Self::Hosts => "Host and IP lists used by the strategy presets",
             Self::Settings => "Appearance and application preferences",
         }
     }
@@ -792,6 +797,194 @@ pub fn expand_strategy_args(args: &str, engine: &Engine) -> String {
         .replace("<LISTS>", &format!("{root}/lists"))
         .replace("<LUA>", &format!("{root}/lua"))
         .replace("<BIN>", &format!("{root}/bin"))
+}
+
+/// Splits a shell-like option string into arguments.
+///
+/// Whitespace separates arguments; double and single quotes group text and are
+/// removed, and a backslash escapes the next character outside single quotes.
+pub fn split_args(args: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut current = String::new();
+    let mut has_current = false;
+    let mut quote: Option<char> = None;
+    let mut chars = args.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(active) => {
+                if ch == active {
+                    quote = None;
+                } else if ch == '\\' && active == '"' {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                ' ' | '\t' | '\n' => {
+                    if has_current {
+                        result.push(std::mem::take(&mut current));
+                        has_current = false;
+                    }
+                }
+                '"' | '\'' => {
+                    quote = Some(ch);
+                    has_current = true;
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                    has_current = true;
+                }
+                _ => {
+                    current.push(ch);
+                    has_current = true;
+                }
+            },
+        }
+    }
+
+    if has_current {
+        result.push(current);
+    }
+    result
+}
+
+/// NFQUEUE number used by validation. No firewall rule is installed, so the
+/// queue is never fed any packet.
+pub const VALIDATION_QUEUE: u16 = 20_000;
+
+/// Result of validating one strategy with `nfqws2 --dry-run`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrategyValidation {
+    /// Id of the validated strategy.
+    pub id: String,
+    /// Whether `nfqws2` accepted the parameters.
+    pub ok: bool,
+    /// Success note or the last error line.
+    pub message: String,
+}
+
+/// Validates a strategy without touching the running service.
+///
+/// Runs the engine with `--dry-run --qnum=<VALIDATION_QUEUE>` and the strategy's
+/// expanded arguments. `nfqws2` parses the options, loads the Lua helpers and
+/// checks that every host list/ipset exists, then exits. It needs no root, no
+/// firewall rule and no queue, so the current strategy keeps running untouched.
+pub fn validate_strategy<R: CommandRunner>(
+    runner: &R,
+    engine: &Engine,
+    strategy: &Strategy,
+) -> StrategyValidation {
+    let expanded = strategy.expand_args(engine);
+    let mut argv = vec![
+        "--dry-run".to_string(),
+        format!("--qnum={VALIDATION_QUEUE}"),
+    ];
+    argv.extend(split_args(&expanded));
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+
+    let binary = engine.binary.to_string_lossy();
+    let outcome = runner.run(&binary, &args);
+    let message = if outcome.success {
+        "parameters verified".to_string()
+    } else {
+        last_line(&outcome.stderr)
+            .or_else(|| last_line(&outcome.stdout))
+            .unwrap_or_else(|| "validation failed".to_string())
+    };
+
+    StrategyValidation {
+        id: strategy.id.clone(),
+        ok: outcome.success,
+        message,
+    }
+}
+
+fn last_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+/// One host or IP list file shown in the Hosts tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostList {
+    /// File name shown in the UI.
+    pub name: String,
+    /// Absolute path of the file.
+    pub path: PathBuf,
+    /// File size in bytes.
+    pub bytes: u64,
+    /// Number of non-empty lines.
+    pub lines: usize,
+}
+
+/// Directory with the host lists used by the engine.
+///
+/// The bundled engine keeps them in `lists/`; a system zapret2 install keeps
+/// them in `ipset/`. The first directory that exists wins.
+pub fn host_list_dir(engine: &Engine) -> PathBuf {
+    let lists = engine.root.join("lists");
+    if lists.is_dir() {
+        lists
+    } else {
+        engine.root.join("ipset")
+    }
+}
+
+/// Lists every `*.txt` file in [`host_list_dir`], sorted by name.
+pub fn discover_host_lists(engine: &Engine) -> Vec<HostList> {
+    let dir = host_list_dir(engine);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "txt"))
+        .collect();
+    paths.sort();
+
+    paths
+        .iter()
+        .filter_map(|path| host_list_meta(path))
+        .collect()
+}
+
+/// Reads the metadata of one host list file.
+pub fn host_list_meta(path: &Path) -> Option<HostList> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(HostList {
+        name: path.file_name()?.to_string_lossy().into_owned(),
+        path: path.to_path_buf(),
+        bytes: text.len() as u64,
+        lines: text.lines().filter(|line| !line.trim().is_empty()).count(),
+    })
+}
+
+/// Reads a host list file.
+pub fn read_host_list(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|err| err.to_string())
+}
+
+/// Writes a host list file through a temporary sibling so a crash cannot leave
+/// a half-written list behind.
+pub fn write_host_list(path: &Path, content: &str) -> Result<(), String> {
+    let temp = path.with_extension("txt.zapret-hub.tmp");
+    std::fs::write(&temp, content).map_err(|err| err.to_string())?;
+    if let Err(err) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err.to_string());
+    }
+    Ok(())
 }
 
 /// Loads every `*.strategy` file in `dir`, sorted by file name.
@@ -1644,16 +1837,21 @@ Inter-|   Receive                                                |  Transmit
 
     #[test]
     fn tab_lists_all_sections_in_order() {
-        assert_eq!(Tab::ALL, [Tab::Engine, Tab::Strategies, Tab::Settings]);
+        assert_eq!(
+            Tab::ALL,
+            [Tab::Engine, Tab::Strategies, Tab::Hosts, Tab::Settings]
+        );
     }
 
     #[test]
     fn tab_labels_ids_and_descriptions_are_stable() {
         assert_eq!(Tab::Engine.label(), "Engine settings");
         assert_eq!(Tab::Strategies.label(), "Strategies");
+        assert_eq!(Tab::Hosts.label(), "Hosts");
         assert_eq!(Tab::Settings.label(), "Settings");
         assert_eq!(Tab::Engine.id(), "tab-engine");
         assert_eq!(Tab::Strategies.id(), "tab-strategies");
+        assert_eq!(Tab::Hosts.id(), "tab-hosts");
         assert_eq!(Tab::Settings.id(), "tab-settings");
         assert_eq!(
             Tab::Engine.description(),
@@ -1662,6 +1860,10 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(
             Tab::Strategies.description(),
             "Presets, target checks and remote strategy sources"
+        );
+        assert_eq!(
+            Tab::Hosts.description(),
+            "Host and IP lists used by the strategy presets"
         );
         assert_eq!(
             Tab::Settings.description(),
@@ -2311,5 +2513,96 @@ Inter-|   Receive                                                |  Transmit
     #[test]
     fn check_timeout_is_five_seconds() {
         assert_eq!(CHECK_TIMEOUT_SECS, 5);
+    }
+
+    #[test]
+    fn split_args_honours_quotes() {
+        assert_eq!(split_args("a b"), vec!["a", "b"]);
+        assert_eq!(split_args("   "), Vec::<String>::new());
+        assert_eq!(
+            split_args(r#"--name="Domain Quic" --hostlist="/a b/l.txt" ""#),
+            vec!["--name=Domain Quic", "--hostlist=/a b/l.txt", ""]
+        );
+        assert_eq!(split_args("'one two'"), vec!["one two"]);
+        assert_eq!(split_args("a\\ b"), vec!["a b"]);
+    }
+
+    #[test]
+    fn validate_strategy_runs_the_engine_in_dry_run() {
+        let runner = successful_runner();
+        let engine = custom_engine();
+        let strategy = Strategy {
+            id: "x".into(),
+            name: "X".into(),
+            description: String::new(),
+            args: "--name=\"Domain Quic\" --filter-tcp=443".into(),
+        };
+
+        let result = validate_strategy(&runner, &engine, &strategy);
+        assert!(result.ok);
+        assert_eq!(result.id, "x");
+        assert_eq!(result.message, "parameters verified");
+
+        let calls = runner.calls.borrow();
+        let (program, args) = &calls[0];
+        assert_eq!(program, "/bundle/engines/custom/bin/customd");
+        assert_eq!(args[0], "--dry-run");
+        assert_eq!(args[1], format!("--qnum={VALIDATION_QUEUE}"));
+        assert!(args.contains(&"--name=Domain Quic".to_string()));
+        assert!(args.contains(&"--filter-tcp=443".to_string()));
+    }
+
+    #[test]
+    fn validate_strategy_reports_the_last_error_line() {
+        let runner = failing_runner("loading\ncannot access hostlist file\n\n");
+        let result = validate_strategy(&runner, &custom_engine(), &strategy("broken"));
+
+        assert!(!result.ok);
+        assert_eq!(result.message, "cannot access hostlist file");
+    }
+
+    #[test]
+    fn host_lists_are_discovered_and_edited() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-hosts-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("lists");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.txt"), "1.1.1.1\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "# comment\none\ntwo\n\n").unwrap();
+        std::fs::write(dir.join("notes.md"), "ignored\n").unwrap();
+
+        let engine =
+            Engine::from_manifest("id = t\nservice = t\nprocess = t\nbinary = bin/t\n", &root)
+                .unwrap();
+
+        assert_eq!(host_list_dir(&engine), dir);
+        let lists = discover_host_lists(&engine);
+        let names: Vec<&str> = lists.iter().map(|list| list.name.as_str()).collect();
+        assert_eq!(names, vec!["a.txt", "b.txt"]);
+        assert_eq!(lists[0].lines, 3);
+
+        write_host_list(&lists[0].path, "z\n").unwrap();
+        assert_eq!(read_host_list(&lists[0].path).unwrap(), "z\n");
+        assert!(!dir.join("a.txt.zapret-hub.tmp").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn host_list_dir_falls_back_to_ipset() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-ipset-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ipset")).unwrap();
+
+        let engine =
+            Engine::from_manifest("id = t\nservice = t\nprocess = t\nbinary = bin/t\n", &root)
+                .unwrap();
+
+        assert_eq!(host_list_dir(&engine), root.join("ipset"));
+        assert!(discover_host_lists(&engine).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
