@@ -16,6 +16,9 @@ use std::time::Duration;
 /// How often the UI re-probes the system status.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Timeout for one strategy-check request, in seconds.
+pub const CHECK_TIMEOUT_SECS: u64 = 5;
+
 /// Path to the `nfqws2` binary used by the fallback engine.
 pub const SYSTEM_VERSION_BIN: &str = "/opt/zapret2/nfq2/nfqws2";
 
@@ -86,7 +89,8 @@ impl Engine {
         let mut version_args = None;
         let mut config = None;
 
-        for line in text.lines() {
+        let lines = logical_lines(text);
+        for line in &lines {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -130,6 +134,11 @@ impl Engine {
     /// Directory holding this engine's bundled and downloaded strategies.
     pub fn strategy_dir(&self) -> PathBuf {
         self.root.join("strategies")
+    }
+
+    /// Directory holding the default strategy-check target list.
+    pub fn check_dir(&self) -> PathBuf {
+        self.root.join("check")
     }
 
     /// Loads `<engine_dir>/engine.conf`.
@@ -204,6 +213,40 @@ fn resolve_path(value: &str, dir: &Path) -> PathBuf {
     }
 }
 
+/// Joins lines that end with `\` so long values can span several lines.
+///
+/// The continuation marker and the surrounding whitespace are removed, and the
+/// pieces are joined with a single space.
+fn logical_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut pending = String::new();
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        let continues = line.ends_with('\\');
+        let part = line.trim_end_matches('\\').trim();
+
+        if pending.is_empty() {
+            if continues {
+                pending.push_str(part);
+            } else {
+                lines.push(part.to_string());
+            }
+        } else {
+            pending.push(' ');
+            pending.push_str(part);
+            if !continues {
+                lines.push(std::mem::take(&mut pending));
+            }
+        }
+    }
+
+    if !pending.is_empty() {
+        lines.push(pending);
+    }
+    lines
+}
+
 /// Number of throughput samples kept for the traffic chart.
 ///
 /// At the 2 s refresh interval this covers the last 3 minutes.
@@ -265,21 +308,24 @@ impl ThemePreference {
 /// Top-level sections shown in the sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
-    /// Traffic, service control, strategies and the loaded engine.
+    /// Traffic, service control and the loaded engine.
     #[default]
     Engine,
+    /// Strategy presets and active-engine target checks.
+    Strategies,
     /// Appearance and other preferences.
     Settings,
 }
 
 impl Tab {
     /// All tabs, in the order they appear in the sidebar.
-    pub const ALL: [Self; 2] = [Self::Engine, Self::Settings];
+    pub const ALL: [Self; 3] = [Self::Engine, Self::Strategies, Self::Settings];
 
     /// Stable identifier for element ids.
     pub fn id(self) -> &'static str {
         match self {
             Self::Engine => "tab-engine",
+            Self::Strategies => "tab-strategies",
             Self::Settings => "tab-settings",
         }
     }
@@ -288,6 +334,7 @@ impl Tab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Engine => "Engine settings",
+            Self::Strategies => "Strategies",
             Self::Settings => "Settings",
         }
     }
@@ -295,7 +342,8 @@ impl Tab {
     /// Short description shown under the page heading.
     pub fn description(self) -> &'static str {
         match self {
-            Self::Engine => "Traffic, service control and strategies",
+            Self::Engine => "Traffic, service control and the loaded engine",
+            Self::Strategies => "Presets, target checks and remote strategy sources",
             Self::Settings => "Appearance and application preferences",
         }
     }
@@ -317,6 +365,7 @@ pub trait CommandRunner {
         match self.stdout(program, args) {
             Some(stdout) => CommandOutcome {
                 success: true,
+                code: Some(0),
                 stdout,
                 stderr: String::new(),
             },
@@ -351,11 +400,13 @@ impl CommandRunner for SystemCommands {
         match Command::new(program).args(args).output() {
             Ok(output) => CommandOutcome {
                 success: output.status.success(),
+                code: output.status.code(),
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             },
             Err(err) => CommandOutcome {
                 success: false,
+                code: None,
                 stdout: String::new(),
                 stderr: err.to_string(),
             },
@@ -368,6 +419,8 @@ impl CommandRunner for SystemCommands {
 pub struct CommandOutcome {
     /// Whether the command exited successfully.
     pub success: bool,
+    /// Process exit code when the command actually ran.
+    pub code: Option<i32>,
     /// Captured standard output.
     pub stdout: String,
     /// Captured standard error, used to explain failures.
@@ -665,16 +718,19 @@ pub struct Strategy {
 impl Strategy {
     /// Parses a strategy manifest.
     ///
-    /// Format: one `key = value` per line, `#` starts a comment line. `args` is
-    /// required and may contain `=`. Missing `id` falls back to `fallback_id`
-    /// (normally the file stem), and `name` falls back to the id.
+    /// Format: one `key = value` per line, `#` starts a comment line. A line
+    /// ending with `\` continues the value on the next line, which keeps long
+    /// `nfqws2` option strings readable. `args` is required and may contain
+    /// `=`. Missing `id` falls back to `fallback_id` (normally the file stem),
+    /// and `name` falls back to the id.
     pub fn from_manifest(text: &str, fallback_id: &str) -> Option<Self> {
         let mut id = None;
         let mut name = None;
         let mut description = None;
         let mut args = None;
 
-        for line in text.lines() {
+        let lines = logical_lines(text);
+        for line in &lines {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -718,6 +774,24 @@ impl Strategy {
         preview.push('…');
         preview
     }
+
+    /// Expands engine-relative placeholders in [`Self::args`].
+    ///
+    /// Bundled strategies use `<ENGINE>`, `<LISTS>`, `<LUA>` and `<BIN>` so the
+    /// same manifest works from the source tree and from an installed bundle.
+    pub fn expand_args(&self, engine: &Engine) -> String {
+        expand_strategy_args(&self.args, engine)
+    }
+}
+
+/// Replaces `<ENGINE>`, `<LISTS>`, `<LUA>` and `<BIN>` with paths inside
+/// `engine`.
+pub fn expand_strategy_args(args: &str, engine: &Engine) -> String {
+    let root = engine.root.to_string_lossy();
+    args.replace("<ENGINE>", &root)
+        .replace("<LISTS>", &format!("{root}/lists"))
+        .replace("<LUA>", &format!("{root}/lua"))
+        .replace("<BIN>", &format!("{root}/bin"))
 }
 
 /// Loads every `*.strategy` file in `dir`, sorted by file name.
@@ -864,6 +938,264 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+/// One endpoint checked by a strategy test.
+///
+/// Mirrors the `targets.txt` format used by Flowseal's test script: a URL entry
+/// is checked over HTTP and TLS and pinged, while a `PING:` entry is pinged
+/// only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckTarget {
+    /// Display name from the left-hand side of the entry.
+    pub name: String,
+    /// URL to request, when the entry is an HTTP target.
+    pub url: Option<String>,
+    /// Host to ping, when one is available.
+    pub ping: Option<String>,
+}
+
+/// Parses a `targets.txt` list.
+///
+/// Lines use `Name = "https://host/path"` or `Name = "PING:1.2.3.4"`.
+/// Comments and malformed lines are skipped. URL targets also derive a ping
+/// host from the URL authority.
+pub fn parse_check_targets(text: &str) -> Vec<CheckTarget> {
+    let mut targets = Vec::new();
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+
+        let value = strip_quotes(value.trim());
+        if let Some(host) = value.strip_prefix("PING:") {
+            let host = host.trim();
+            if !host.is_empty() {
+                targets.push(CheckTarget {
+                    name: name.to_string(),
+                    url: None,
+                    ping: Some(host.to_string()),
+                });
+            }
+            continue;
+        }
+
+        if value.starts_with("http://") || value.starts_with("https://") {
+            let host = value
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split('/').next())
+                .filter(|host| !host.is_empty())
+                .map(str::to_string);
+            targets.push(CheckTarget {
+                name: name.to_string(),
+                url: Some(value.to_string()),
+                ping: host,
+            });
+        }
+    }
+
+    targets
+}
+
+/// Protocol used by one target check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckProtocol {
+    /// Plain HTTP/1.1.
+    Http11,
+    /// TLS 1.2.
+    Tls12,
+    /// TLS 1.3.
+    Tls13,
+}
+
+impl CheckProtocol {
+    /// All protocols, in display order.
+    pub const ALL: [Self; 3] = [Self::Http11, Self::Tls12, Self::Tls13];
+
+    /// Short label used in the results table.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Http11 => "HTTP",
+            Self::Tls12 => "TLS1.2",
+            Self::Tls13 => "TLS1.3",
+        }
+    }
+
+    /// Extra `curl` arguments that pin the protocol.
+    pub fn curl_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Http11 => &["--http1.1"],
+            Self::Tls12 => &["--tlsv1.2", "--tls-max", "1.2"],
+            Self::Tls13 => &["--tlsv1.3", "--tls-max", "1.3"],
+        }
+    }
+}
+
+/// Outcome of one protocol probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckStatus {
+    /// The request completed.
+    Ok,
+    /// A certificate or DNS-hijack error: the strategy is not working here.
+    Ssl,
+    /// The local curl does not support the protocol; retry with another one.
+    Unsupported,
+    /// Any other failure.
+    Error,
+}
+
+impl CheckStatus {
+    /// Short label used in the results table.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::Ssl => "SSL",
+            Self::Unsupported => "UNSUP",
+            Self::Error => "ERROR",
+        }
+    }
+
+    /// Whether the probe completed successfully.
+    pub fn is_ok(self) -> bool {
+        self == Self::Ok
+    }
+}
+
+/// Classifies a `curl` run the same way Flowseal's test script does.
+pub fn classify_curl(outcome: &CommandOutcome) -> CheckStatus {
+    let stderr = outcome.stderr.to_lowercase();
+    let hijack = stderr.contains("could not resolve host")
+        || stderr.contains("certificate")
+        || stderr.contains("self-signed")
+        || stderr.contains("self signed");
+    if hijack {
+        return CheckStatus::Ssl;
+    }
+
+    let unsupported = outcome.code == Some(35)
+        || stderr.contains("does not support")
+        || stderr.contains("not supported")
+        || stderr.contains("unsupported protocol")
+        || stderr.contains("unrecognized option")
+        || stderr.contains("unknown option")
+        || stderr.contains("unsupported option")
+        || stderr.contains("unsupported feature")
+        || stderr.contains("schannel");
+    if unsupported {
+        return CheckStatus::Unsupported;
+    }
+
+    if outcome.success {
+        CheckStatus::Ok
+    } else {
+        CheckStatus::Error
+    }
+}
+
+/// Result of one target/protocol check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetProbe {
+    /// Classification of the request.
+    pub status: CheckStatus,
+    /// HTTP status code reported by curl, when there is one.
+    pub http_code: Option<u16>,
+}
+
+/// Runs one `curl` probe for a URL target and the selected protocol.
+///
+/// Returns `None` for ping-only targets. The command is built from the same
+/// options Flowseal's standard tests use: HEAD request, no proxy, a short
+/// connect timeout and the protocol pinned on the command line.
+pub fn probe_target<R: CommandRunner>(
+    runner: &R,
+    target: &CheckTarget,
+    protocol: CheckProtocol,
+    timeout_secs: u64,
+) -> Option<TargetProbe> {
+    let url = target.url.as_deref()?;
+    let timeout = timeout_secs.max(1);
+    let timeout_arg = timeout.to_string();
+    let connect_arg = timeout.min(3).to_string();
+
+    let mut args = vec![
+        "-q",
+        "--noproxy",
+        "*",
+        "-I",
+        "-s",
+        "-m",
+        timeout_arg.as_str(),
+        "--connect-timeout",
+        connect_arg.as_str(),
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "--show-error",
+    ];
+    args.extend_from_slice(protocol.curl_args());
+    args.push(url);
+
+    let outcome = runner.run("curl", &args);
+    Some(TargetProbe {
+        status: classify_curl(&outcome),
+        http_code: parse_http_code(&outcome.stdout),
+    })
+}
+
+/// Parses the `%{http_code}` value printed by curl. `000` means no response.
+pub fn parse_http_code(stdout: &str) -> Option<u16> {
+    stdout.trim().parse::<u16>().ok().filter(|code| *code != 0)
+}
+
+/// Whether a ping target answered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PingStatus {
+    /// The host answered; the round-trip time in milliseconds when reported.
+    Replied(Option<f64>),
+    /// No reply within the timeout.
+    Timeout,
+}
+
+impl PingStatus {
+    /// Short label used in the results table.
+    pub fn label(self) -> String {
+        match self {
+            Self::Replied(Some(ms)) if ms < 10.0 => format!("{ms:.1} ms"),
+            Self::Replied(Some(ms)) => format!("{ms:.0} ms"),
+            Self::Replied(None) => "reply".to_string(),
+            Self::Timeout => "timeout".to_string(),
+        }
+    }
+}
+
+/// Sends one ICMP echo request through `runner`.
+pub fn probe_ping<R: CommandRunner>(runner: &R, host: &str) -> PingStatus {
+    let outcome = runner.run("ping", &["-c", "1", "-W", "1", host]);
+    if outcome.success {
+        PingStatus::Replied(parse_ping_time(&outcome.stdout))
+    } else {
+        PingStatus::Timeout
+    }
+}
+
+/// Extracts the round-trip time from `ping` output, in milliseconds.
+pub fn parse_ping_time(stdout: &str) -> Option<f64> {
+    stdout.split_whitespace().find_map(|token| {
+        token
+            .strip_prefix("time=")
+            .map(|value| value.trim_end_matches("ms"))
+            .and_then(|value| value.parse::<f64>().ok())
+    })
 }
 
 /// Parses the first PID from `pgrep` output.
@@ -1312,18 +1644,24 @@ Inter-|   Receive                                                |  Transmit
 
     #[test]
     fn tab_lists_all_sections_in_order() {
-        assert_eq!(Tab::ALL, [Tab::Engine, Tab::Settings]);
+        assert_eq!(Tab::ALL, [Tab::Engine, Tab::Strategies, Tab::Settings]);
     }
 
     #[test]
     fn tab_labels_ids_and_descriptions_are_stable() {
         assert_eq!(Tab::Engine.label(), "Engine settings");
+        assert_eq!(Tab::Strategies.label(), "Strategies");
         assert_eq!(Tab::Settings.label(), "Settings");
         assert_eq!(Tab::Engine.id(), "tab-engine");
+        assert_eq!(Tab::Strategies.id(), "tab-strategies");
         assert_eq!(Tab::Settings.id(), "tab-settings");
         assert_eq!(
             Tab::Engine.description(),
-            "Traffic, service control and strategies"
+            "Traffic, service control and the loaded engine"
+        );
+        assert_eq!(
+            Tab::Strategies.description(),
+            "Presets, target checks and remote strategy sources"
         );
         assert_eq!(
             Tab::Settings.description(),
@@ -1779,5 +2117,199 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(strategy_repo_search_dir(&root), root.join("strategies"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strategy_manifest_joins_backslash_continuations() {
+        let parsed = Strategy::from_manifest(
+            "id = wrapped\nargs = --filter-tcp=80 \\\n    --lua-desync=fake --new\n",
+            "x",
+        )
+        .unwrap();
+
+        assert_eq!(parsed.args, "--filter-tcp=80 --lua-desync=fake --new");
+    }
+
+    #[test]
+    fn strategy_expand_args_replaces_engine_placeholders() {
+        let engine = custom_engine();
+        let args =
+            "--lua-init=@<LUA>/blobs.lua --hostlist=<LISTS>/g.txt --blob=<BIN>/x.bin --x=<ENGINE>";
+        let expanded = "--lua-init=@/bundle/engines/custom/lua/blobs.lua --hostlist=/bundle/engines/custom/lists/g.txt --blob=/bundle/engines/custom/bin/x.bin --x=/bundle/engines/custom";
+
+        assert_eq!(expand_strategy_args(args, &engine), expanded);
+
+        let strategy = Strategy {
+            id: "x".into(),
+            name: "X".into(),
+            description: String::new(),
+            args: args.into(),
+        };
+        assert_eq!(strategy.expand_args(&engine), expanded);
+    }
+
+    #[test]
+    fn engine_exposes_strategy_and_check_dirs() {
+        let engine = Engine::default();
+        assert_eq!(engine.strategy_dir(), Path::new("/opt/zapret2/strategies"));
+        assert_eq!(engine.check_dir(), Path::new("/opt/zapret2/check"));
+    }
+
+    #[test]
+    fn parse_check_targets_reads_urls_pings_and_comments() {
+        let text = "# targets\n\
+            Discord = \"https://discord.com/app\"\n\
+            DNS = \"PING:1.1.1.1\"\n\
+            Bad =\n\
+            NotUrl = \"ftp://example.com\"\n";
+        let targets = parse_check_targets(text);
+
+        assert_eq!(
+            targets,
+            vec![
+                CheckTarget {
+                    name: "Discord".into(),
+                    url: Some("https://discord.com/app".into()),
+                    ping: Some("discord.com".into()),
+                },
+                CheckTarget {
+                    name: "DNS".into(),
+                    url: None,
+                    ping: Some("1.1.1.1".into()),
+                },
+            ]
+        );
+        assert!(parse_check_targets("").is_empty());
+    }
+
+    #[test]
+    fn check_protocols_have_stable_labels_and_curl_args() {
+        assert_eq!(
+            CheckProtocol::ALL.map(CheckProtocol::label),
+            ["HTTP", "TLS1.2", "TLS1.3"]
+        );
+        assert_eq!(
+            CheckProtocol::Http11.curl_args().to_vec(),
+            vec!["--http1.1"]
+        );
+        assert_eq!(
+            CheckProtocol::Tls12.curl_args().to_vec(),
+            vec!["--tlsv1.2", "--tls-max", "1.2"]
+        );
+    }
+
+    #[test]
+    fn classify_curl_matches_flowseal_states() {
+        let outcome = |success: bool, code: Option<i32>, stderr: &str| CommandOutcome {
+            success,
+            code,
+            stderr: stderr.to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(classify_curl(&outcome(true, Some(0), "")), CheckStatus::Ok);
+        assert_eq!(
+            classify_curl(&outcome(
+                false,
+                Some(60),
+                "SSL certificate problem: self-signed certificate"
+            )),
+            CheckStatus::Ssl
+        );
+        assert_eq!(
+            classify_curl(&outcome(false, Some(6), "Could not resolve host: x")),
+            CheckStatus::Ssl
+        );
+        assert_eq!(
+            classify_curl(&outcome(false, Some(35), "SSL_connect failed")),
+            CheckStatus::Unsupported
+        );
+        assert_eq!(
+            classify_curl(&outcome(false, Some(1), "Unsupported protocol")),
+            CheckStatus::Unsupported
+        );
+        assert_eq!(
+            classify_curl(&outcome(false, Some(28), "Operation timed out")),
+            CheckStatus::Error
+        );
+    }
+
+    #[test]
+    fn probe_target_builds_the_curl_command() {
+        let runner = successful_runner();
+        let target = CheckTarget {
+            name: "X".into(),
+            url: Some("https://example.com/".into()),
+            ping: Some("example.com".into()),
+        };
+
+        let probe = probe_target(&runner, &target, CheckProtocol::Tls13, 5).unwrap();
+        assert_eq!(probe.status, CheckStatus::Ok);
+        assert_eq!(probe.http_code, None);
+
+        let calls = runner.calls.borrow();
+        let (program, args) = &calls[0];
+        assert_eq!(program, "curl");
+        for expected in ["-q", "--noproxy", "-I", "-m", "5", "--tlsv1.3", "1.3"] {
+            assert!(args.iter().any(|arg| arg == expected), "missing {expected}");
+        }
+        assert_eq!(args.last().unwrap(), "https://example.com/");
+    }
+
+    #[test]
+    fn probe_target_ignores_ping_only_targets() {
+        let runner = successful_runner();
+        let target = CheckTarget {
+            name: "DNS".into(),
+            url: None,
+            ping: Some("1.1.1.1".into()),
+        };
+
+        assert!(probe_target(&runner, &target, CheckProtocol::Http11, 3).is_none());
+        assert!(runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn parse_http_code_ignores_zero_and_garbage() {
+        assert_eq!(parse_http_code("200\n"), Some(200));
+        assert_eq!(parse_http_code(" 404 "), Some(404));
+        assert_eq!(parse_http_code("000"), None);
+        assert_eq!(parse_http_code(""), None);
+        assert_eq!(parse_http_code("oops"), None);
+    }
+
+    #[test]
+    fn parse_ping_time_extracts_milliseconds() {
+        assert_eq!(
+            parse_ping_time("64 bytes from 1.1.1.1: time=12.3 ms"),
+            Some(12.3)
+        );
+        assert_eq!(parse_ping_time("time=0.123ms"), Some(0.123));
+        assert_eq!(parse_ping_time("no timing here"), None);
+    }
+
+    #[test]
+    fn probe_ping_reports_reply_or_timeout() {
+        let replied = |_: &str, _: &[&str]| Some("time=9.5 ms\n".to_string());
+        assert_eq!(
+            probe_ping(&replied, "1.1.1.1"),
+            PingStatus::Replied(Some(9.5))
+        );
+
+        let timeout = |_: &str, _: &[&str]| None;
+        assert_eq!(probe_ping(&timeout, "1.1.1.1"), PingStatus::Timeout);
+    }
+
+    #[test]
+    fn ping_status_labels_round_to_milliseconds() {
+        assert_eq!(PingStatus::Replied(Some(12.3)).label(), "12 ms");
+        assert_eq!(PingStatus::Replied(Some(0.4)).label(), "0.4 ms");
+        assert_eq!(PingStatus::Replied(None).label(), "reply");
+        assert_eq!(PingStatus::Timeout.label(), "timeout");
+    }
+
+    #[test]
+    fn check_timeout_is_five_seconds() {
+        assert_eq!(CHECK_TIMEOUT_SECS, 5);
     }
 }

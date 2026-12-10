@@ -9,11 +9,17 @@ the default engine.
 ```
 engines/
   zapret2/
-    engine.conf    manifest read by the app
-    bin/nfqws2     Linux x86_64 engine binary
-    strategies/    bundled strategy presets (*.strategy)
-    LICENSE        upstream MIT license
-    SOURCE.md      upstream version, artifact and SHA256
+    engine.conf          manifest read by the app
+    bin/nfqws2           Linux x86_64 engine binary
+    bin/*.bin            fake-packet blobs used by Flowseal's Lua helpers
+    strategies/          bundled strategy presets (*.strategy)
+    lists/               host and IP lists referenced by the presets
+    lua/                 Lua helpers loaded by the presets
+    check/targets.txt    default endpoints for target checks
+    LICENSE              upstream MIT license
+    LICENSE-flowseal.txt Flowseal MIT license
+    SOURCE.md            upstream version, artifact and SHA256
+    SOURCE-flowseal.md   Flowseal commit, copied files and adaptations
 ```
 
 ## Manifest format
@@ -48,20 +54,57 @@ ignored, and values may be wrapped in single or double quotes.
 | `description` | no | One-line explanation |
 
 `args` may contain `=` (for example `--filter-tcp=443`); only the first `=` on a
-line separates the key from the value. Files are loaded sorted by file name, and
-the first preset wins when two files declare the same id. A missing
-`strategies/` directory simply yields an empty list.
+line separates the key from the value. A line ending with `\` continues the
+value on the next line, which keeps long `nfqws2` option strings readable.
+Files are loaded sorted by file name, and the first preset wins when two files
+declare the same id. A missing `strategies/` directory simply yields an empty
+list.
 
-The bundled presets mirror the upstream `config.default` profile set:
+### Placeholders
 
-- `default.strategy` — HTTP, TLS and QUIC desynchronization;
-- `tls-only.strategy` — the TLS profile only;
-- `http-only.strategy` — the HTTP profile only.
+Bundled presets use paths relative to the engine directory so the same manifest
+works from the source tree and from an installed bundle:
+
+| Placeholder | Expands to |
+| --- | --- |
+| `<ENGINE>` | the engine directory |
+| `<LISTS>` | `<engine>/lists` |
+| `<LUA>` | `<engine>/lua` |
+| `<BIN>` | `<engine>/bin` |
+
+The app expands them when it shows or uses a preset. The check target list uses
+plain paths, not placeholders.
+
+### Bundled presets
+
+- `default.strategy`, `tls-only.strategy`, `http-only.strategy` — the upstream
+  `config.default` profile set;
+- `flowseal-general.strategy`, `flowseal-alt3.strategy`,
+  `flowseal-alt11.strategy`, `flowseal-fake-tls-auto.strategy` — adapted from
+  [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
+  (MIT). The provenance and the exact list of adaptations are in
+  [`zapret2/SOURCE-flowseal.md`](zapret2/SOURCE-flowseal.md).
 
 The app also loads strategy sets from git. A repository may keep `*.strategy`
 files at its root or in a `strategies/` subdirectory; the subdirectory wins when
 it exists. Remote presets override bundled presets with the same id, and the
 rest of the bundled set stays available.
+
+## Check targets
+
+`engines/<id>/check/targets.txt` is read when the user runs a target check. The
+format follows Flowseal's test script:
+
+```ini
+# Name = "https://host/path"  -> HTTP/TLS checks and a ping
+# Name = "PING:1.2.3.4"      -> ping only
+DiscordMain = "https://discord.com"
+CloudflareDNS = "PING:1.1.1.1"
+```
+
+Blank lines and lines starting with `#` are ignored. A URL target derives its
+ping host from the URL authority. A missing file falls back to a small built-in
+list in the app.
 
 ## Discovery
 
@@ -90,7 +133,8 @@ matching upstream artifact for another architecture.
 
 ## Current scope
 
-Only the engine binary, its manifest and the strategy presets are bundled.
-zapret2 configs and the systemd unit still come from a normal zapret2
-installation (by default `/opt/zapret2`). Applying a strategy to the running
-engine is future work.
+Only the engine binary, its manifest, the strategy presets and their supporting
+lists/Lua/blobs are bundled. zapret2 configs and the systemd unit still come
+from a normal zapret2 installation (by default `/opt/zapret2`). Applying a
+strategy to the running engine is future work; target checks currently probe
+the strategy that the service is already running.

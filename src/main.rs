@@ -10,16 +10,57 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use zapret_hub_core::{
-    Engine, REFRESH_INTERVAL, ServiceAction, Strategy, SystemCommands, TRAFFIC_HISTORY_LEN, Tab,
+    CHECK_TIMEOUT_SECS, CheckProtocol, CheckStatus, CheckTarget, Engine, PingStatus,
+    REFRESH_INTERVAL, ServiceAction, Strategy, SystemCommands, TRAFFIC_HISTORY_LEN, Tab,
     ThemePreference, TrafficPoint, TrafficTelemetry, ZapretStatus, control_service,
-    fetch_strategy_repo, format_rate, load_strategies, merge_strategies, read_traffic_counters,
-    short_version, strategy_cache_root, strategy_repo_dir, strategy_repo_search_dir,
+    fetch_strategy_repo, format_rate, load_strategies, merge_strategies, parse_check_targets,
+    probe_ping, probe_target, read_traffic_counters, short_version, strategy_cache_root,
+    strategy_repo_dir, strategy_repo_search_dir,
 };
 
 /// A one-line success or failure message shown under a control group.
 struct Notice {
     ok: bool,
     text: String,
+}
+
+/// One row of the target-check table.
+struct TargetRow {
+    name: String,
+    http: Option<CheckStatus>,
+    tls12: Option<CheckStatus>,
+    tls13: Option<CheckStatus>,
+    ping: Option<PingStatus>,
+}
+
+/// Used when the engine bundle has no `check/targets.txt`.
+const FALLBACK_TARGETS: &str = "\
+Discord = \"https://discord.com\"\n\
+YouTube = \"https://www.youtube.com\"\n\
+Google = \"https://www.google.com\"\n\
+CloudflareDNS = \"PING:1.1.1.1\"\n";
+
+fn load_check_targets(engine: &Engine) -> Vec<CheckTarget> {
+    std::fs::read_to_string(engine.check_dir().join("targets.txt"))
+        .ok()
+        .map(|text| parse_check_targets(&text))
+        .filter(|targets| !targets.is_empty())
+        .unwrap_or_else(|| parse_check_targets(FALLBACK_TARGETS))
+}
+
+fn run_target(target: &CheckTarget) -> TargetRow {
+    let runner = SystemCommands;
+    let status = |protocol| {
+        probe_target(&runner, target, protocol, CHECK_TIMEOUT_SECS).map(|probe| probe.status)
+    };
+
+    TargetRow {
+        name: target.name.clone(),
+        http: status(CheckProtocol::Http11),
+        tls12: status(CheckProtocol::Tls12),
+        tls13: status(CheckProtocol::Tls13),
+        ping: target.ping.as_deref().map(|host| probe_ping(&runner, host)),
+    }
 }
 
 struct ZapretHub {
@@ -36,6 +77,10 @@ struct ZapretHub {
     service_notice: Option<Notice>,
     strategy_busy: bool,
     strategy_notice: Option<Notice>,
+    check_targets: Vec<CheckTarget>,
+    check_rows: Vec<TargetRow>,
+    check_busy: bool,
+    check_notice: Option<Notice>,
     _repo_events: Subscription,
     _appearance: Subscription,
     _ticker: Task<()>,
@@ -73,6 +118,17 @@ impl ZapretHub {
         let engine = Engine::discover();
         let bundled_strategies = load_strategies(&engine.strategy_dir());
         let strategies = bundled_strategies.clone();
+        let check_targets = load_check_targets(&engine);
+        let check_rows = check_targets
+            .iter()
+            .map(|target| TargetRow {
+                name: target.name.clone(),
+                http: None,
+                tls12: None,
+                tls13: None,
+                ping: None,
+            })
+            .collect();
         let probe_engine = engine.clone();
 
         let repo_url = cx.new(|cx| {
@@ -142,6 +198,10 @@ impl ZapretHub {
             service_notice: None,
             strategy_busy: false,
             strategy_notice: None,
+            check_targets,
+            check_rows,
+            check_busy: false,
+            check_notice: None,
             _repo_events: repo_events,
             _appearance: appearance,
             _ticker: ticker,
@@ -253,6 +313,44 @@ impl ZapretHub {
     fn select_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected_strategy = Some(id.to_string());
         cx.notify();
+    }
+
+    /// Runs HTTP, TLS and ping probes against the currently active engine.
+    fn run_check(&mut self, cx: &mut Context<Self>) {
+        if self.check_busy {
+            return;
+        }
+        self.check_busy = true;
+        self.check_notice = Some(Notice {
+            ok: true,
+            text: "Running target checks…".to_string(),
+        });
+        cx.notify();
+
+        let targets = self.check_targets.clone();
+        cx.spawn(async move |this, cx| {
+            let mut tasks = Vec::with_capacity(targets.len());
+            for target in targets {
+                tasks.push(cx.background_spawn(async move { run_target(&target) }));
+            }
+
+            let mut rows = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                rows.push(task.await);
+            }
+
+            this.update(cx, |view, cx| {
+                view.check_busy = false;
+                view.check_rows = rows;
+                view.check_notice = Some(Notice {
+                    ok: true,
+                    text: "Target checks complete".to_string(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Square status LED. The only saturated color in the chrome.
@@ -484,8 +582,7 @@ impl ZapretHub {
             .into_any_element()
     }
 
-    /// Engine settings: traffic, systemd controls and strategy presets, with
-    /// the loaded engine card pinned to the bottom.
+    /// Engine settings: traffic, systemd controls and the loaded engine card.
     fn render_engine(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .v_flex()
@@ -500,11 +597,35 @@ impl ZapretHub {
                         .gap_4()
                         .child(self.render_traffic(cx))
                         .child(self.render_service_card(cx))
-                        .child(self.render_strategies_card(cx))
                         .overflow_y_scrollbar(),
                 ),
             )
             .child(self.render_version_card(cx))
+            .into_any_element()
+    }
+
+    /// Strategy presets, the git loader and the active-engine target checks.
+    fn render_strategies(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_start()
+            .gap_4()
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_strategies_card(cx)),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_check_card(cx)),
+            )
             .into_any_element()
     }
 
@@ -591,7 +712,7 @@ impl ZapretHub {
             .w_full()
             .flex_shrink_0()
             .gap_3()
-            .p_5()
+            .p_4()
             .rounded_xl()
             .border_1()
             .border_color(border)
@@ -652,7 +773,7 @@ impl ZapretHub {
                             .ghost()
                             .selected(selected)
                             .w_full()
-                            .h(px(52.))
+                            .h(px(46.))
                             .px_3()
                             .child(
                                 div()
@@ -701,7 +822,7 @@ impl ZapretHub {
                                         .text_color(muted),
                                 )
                                 .child(
-                                    Label::new(strategy.args.clone())
+                                    Label::new(strategy.expand_args(&self.engine))
                                         .text_xs()
                                         .font_family(mono.clone())
                                         .text_color(cx.theme().foreground),
@@ -713,10 +834,147 @@ impl ZapretHub {
             .into_any_element()
     }
 
-    /// Version and config card docked at the bottom of the Status tab.
-    ///
-    /// It is deliberately a separate, full-width card so strategy selection can
-    /// be added here later.
+    /// Target checks against the currently running engine.
+    fn render_check_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let count = self.check_rows.len();
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_4()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1()
+                            .child(Label::new("Target checks").text_sm().font_medium())
+                            .child(
+                                Label::new("HTTP, TLS and ping probes against the active engine")
+                                    .text_xs()
+                                    .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        Button::new("run-target-check")
+                            .label("Run check")
+                            .secondary()
+                            .on_click(cx.listener(|this, _, _, cx| this.run_check(cx))),
+                    ),
+            )
+            .children(self.check_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .child(
+                Label::new(format!(
+                    "{count} targets · checks the strategy that the service is running now"
+                ))
+                .text_xs()
+                .text_color(muted),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .pb_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new("Target").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .child(Label::new("HTTP").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .child(Label::new("TLS1.2").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .child(Label::new("TLS1.3").text_xs().text_color(muted)),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .child(Label::new("Ping").text_xs().text_color(muted)),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .children(self.check_rows.iter().map(|row| {
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .h(px(21.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Label::new(row.name.clone()).text_xs()),
+                            )
+                            .child(self.check_cell(row.http, cx))
+                            .child(self.check_cell(row.tls12, cx))
+                            .child(self.check_cell(row.tls13, cx))
+                            .child(self.ping_cell(row.ping, cx))
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn check_cell(&self, status: Option<CheckStatus>, cx: &Context<Self>) -> Div {
+        let (text, color) = match status {
+            Some(CheckStatus::Ok) => ("OK", cx.theme().success),
+            Some(CheckStatus::Ssl) => ("SSL", cx.theme().danger),
+            Some(CheckStatus::Unsupported) => ("UNSUP", cx.theme().muted_foreground),
+            Some(CheckStatus::Error) => ("ERROR", cx.theme().danger),
+            None => ("—", cx.theme().muted_foreground),
+        };
+
+        div()
+            .w(px(58.))
+            .child(Label::new(text).text_xs().text_color(color))
+    }
+
+    fn ping_cell(&self, ping: Option<PingStatus>, cx: &Context<Self>) -> Div {
+        let (text, color) = match ping {
+            Some(status @ PingStatus::Replied(_)) => (status.label(), cx.theme().muted_foreground),
+            Some(PingStatus::Timeout) => ("timeout".to_string(), cx.theme().danger),
+            None => ("—".to_string(), cx.theme().muted_foreground),
+        };
+
+        div()
+            .w(px(70.))
+            .child(Label::new(text).text_xs().text_color(color))
+    }
+
+    /// Version and config card docked at the bottom of the Engine settings tab.
     fn render_version_card(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .h_flex()
@@ -823,6 +1081,7 @@ impl ZapretHub {
             )
             .child(match self.active_tab {
                 Tab::Engine => self.render_engine(cx),
+                Tab::Strategies => self.render_strategies(cx),
                 Tab::Settings => self.render_settings(cx),
             })
             .into_any_element()
