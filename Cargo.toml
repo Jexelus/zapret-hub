@@ -2,6 +2,9 @@
 name = "zapret-hub"
 version = "0.1.0"
 edition = "2024"
+description = "Desktop app for managing zapret2 on Linux"
+repository = "https://github.com/Jexelus/zapret-hub"
+readme = "README.md"
 
 [workspace]
 members = ["crates/core"]
