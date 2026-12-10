@@ -29,6 +29,22 @@ cargo run
 
 The first build compiles GPUI and its dependencies, so it takes a while.
 
+## Bundled engine
+
+`engines/zapret2/` ships **zapret2 v1.0.8** from
+[bol-van/zapret2](https://github.com/bol-van/zapret2) as the default DPI bypass
+engine: the Linux x86_64 `nfqws2` binary, its MIT license and provenance.
+The app reads `engines/<id>/engine.conf` and falls back to the system install
+(`/opt/zapret2`) when no bundle is found.
+
+Other engines can be added as `engines/<id>/engine.conf`; select one with
+`ZAPRET_HUB_ENGINE=<id>`, or point `ZAPRET_HUB_ENGINE_DIR` at another bundle
+directory. See [`engines/README.md`](engines/README.md) for the manifest format.
+
+Current scope: the bundled engine is used for the version probe. Configs, Lua
+strategies and the systemd unit still come from the zapret2 installation;
+starting/stopping and switching strategies are future work.
+
 ## Roadmap
 
 - Start / stop / restart `zapret2` from the window (`systemctl` via polkit).
@@ -56,9 +72,10 @@ GPUI, so it is slow).
 
 - `src/main.rs` — the GPUI window, the sidebar/tab layout, the settings page,
   and the auto-refresh task.
-- `crates/core/` (`zapret-hub-core`) — GPUI-free status probe, traffic
-  telemetry, parsers, labels, the `Tab` and `ThemePreference` logic, and their
-  unit tests.
+- `crates/core/` (`zapret-hub-core`) — GPUI-free status probe, engine
+  discovery, traffic telemetry, parsers, labels, the `Tab` and
+  `ThemePreference` logic, and their unit tests.
+- `engines/` — bundled DPI engines and their manifests (default: `zapret2`).
 - Status probe runs `systemctl is-active zapret2`, `pgrep -x nfqws2` and
   `nfqws2 --version` on a background worker, then updates the view on the
   foreground task.

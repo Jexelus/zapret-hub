@@ -9,23 +9,185 @@
 //! substitute canned output instead of touching the real system.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 /// How often the UI re-probes the system status.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Where zapret2 keeps its active config.
-pub const CONFIG_PATH: &str = "/opt/zapret2/config";
+/// Path to the `nfqws2` binary used by the fallback engine.
+pub const SYSTEM_VERSION_BIN: &str = "/opt/zapret2/nfq2/nfqws2";
 
-/// Path to the `nfqws2` binary used for the version probe.
-pub const VERSION_BIN: &str = "/opt/zapret2/nfq2/nfqws2";
-
-/// Shown when the `nfqws2` binary cannot be executed.
-pub const VERSION_MISSING: &str = "nfqws2 not found";
+/// Fallback path to the system zapret2 config.
+pub const SYSTEM_CONFIG_PATH: &str = "/opt/zapret2/config";
 
 /// Shown when the version command produced no usable output.
 pub const VERSION_UNKNOWN: &str = "unknown";
+
+/// Descriptive configuration of a DPI bypass engine.
+///
+/// The built-in [`Engine::system_zapret2`] mirrors a system installation. A
+/// bundled engine is discovered from `engines/<id>/engine.conf`, and the same
+/// manifest format can describe a different engine later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Engine {
+    /// Stable identifier, also the directory name under `engines/`.
+    pub id: String,
+    /// Human-readable name shown in the UI.
+    pub name: String,
+    /// systemd unit that runs the engine.
+    pub service: String,
+    /// Process name used by `pgrep -x`.
+    pub process: String,
+    /// Binary invoked for the version probe.
+    pub binary: PathBuf,
+    /// Arguments passed to the binary for the version probe.
+    pub version_args: Vec<String>,
+    /// Config file shown in the UI.
+    pub config: PathBuf,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::system_zapret2()
+    }
+}
+
+impl Engine {
+    /// The system-installed zapret2 layout used when no bundle is found.
+    pub fn system_zapret2() -> Self {
+        Self {
+            id: "zapret2".to_string(),
+            name: "zapret2".to_string(),
+            service: "zapret2".to_string(),
+            process: "nfqws2".to_string(),
+            binary: PathBuf::from(SYSTEM_VERSION_BIN),
+            version_args: vec!["--version".to_string()],
+            config: PathBuf::from(SYSTEM_CONFIG_PATH),
+        }
+    }
+
+    /// Parses an engine manifest.
+    ///
+    /// Format: one `key = value` per line, `#` starts a comment line. Required
+    /// keys are `id`, `service`, `process` and `binary`; `name` defaults to
+    /// `id`, `version_args` to `--version`, and `config` to `<dir>/config`.
+    /// Relative `binary` and `config` paths resolve against `dir`.
+    pub fn from_manifest(text: &str, dir: &Path) -> Option<Self> {
+        let mut id = None;
+        let mut name = None;
+        let mut service = None;
+        let mut process = None;
+        let mut binary = None;
+        let mut version_args = None;
+        let mut config = None;
+
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = strip_quotes(value.trim());
+            match key.trim() {
+                "id" => id = Some(value),
+                "name" => name = Some(value),
+                "service" => service = Some(value),
+                "process" => process = Some(value),
+                "binary" => binary = Some(value),
+                "version_args" => version_args = Some(value),
+                "config" => config = Some(value),
+                _ => {}
+            }
+        }
+
+        let id = id?;
+        let service = service?;
+        let process = process?;
+        let binary = binary?;
+        let name = name.unwrap_or(id);
+
+        Some(Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            service: service.to_string(),
+            process: process.to_string(),
+            binary: resolve_path(binary, dir),
+            version_args: version_args
+                .map(|args| args.split_whitespace().map(str::to_string).collect())
+                .unwrap_or_else(|| vec!["--version".to_string()]),
+            config: resolve_path(config.unwrap_or("config"), dir),
+        })
+    }
+
+    /// Loads `<engine_dir>/engine.conf`.
+    pub fn load_from_dir(engine_dir: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(engine_dir.join("engine.conf")).ok()?;
+        Self::from_manifest(&text, engine_dir)
+    }
+
+    /// Loads the selected engine from `root/<id>/engine.conf` in the first root
+    /// that has it.
+    pub fn discover_from(roots: &[PathBuf], id: &str) -> Option<Self> {
+        roots
+            .iter()
+            .find_map(|root| Self::load_from_dir(&root.join(id)))
+    }
+
+    /// Finds the engine to run.
+    ///
+    /// Selection order: `ZAPRET_HUB_ENGINE` (default `zapret2`), then the
+    /// bundle at `$ZAPRET_HUB_ENGINE_DIR`, next to the executable, and finally
+    /// in the source tree. Falls back to [`Self::system_zapret2`].
+    pub fn discover() -> Self {
+        let selected = std::env::var("ZAPRET_HUB_ENGINE")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "zapret2".to_string());
+
+        Self::discover_from(&Self::bundle_roots(), &selected).unwrap_or_else(Self::system_zapret2)
+    }
+
+    fn bundle_roots() -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Ok(dir) = std::env::var("ZAPRET_HUB_ENGINE_DIR")
+            && !dir.trim().is_empty()
+        {
+            roots.push(PathBuf::from(dir));
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+        {
+            roots.push(parent.join("engines"));
+        }
+        roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("engines"));
+        roots
+    }
+}
+
+fn strip_quotes(value: &str) -> &str {
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    }
+}
+
+fn resolve_path(value: &str, dir: &Path) -> PathBuf {
+    let path = Path::new(value);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        dir.join(path)
+    }
+}
 
 /// Number of throughput samples kept for the traffic chart.
 ///
@@ -167,26 +329,30 @@ pub struct ZapretStatus {
 }
 
 impl ZapretStatus {
-    /// Probes the live system.
-    pub fn read() -> Self {
-        Self::probe(&SystemCommands)
+    /// Probes the live system using `engine`.
+    pub fn read(engine: &Engine) -> Self {
+        Self::probe(&SystemCommands, engine)
     }
 
     /// Probes through an arbitrary [`CommandRunner`].
-    pub fn probe<R: CommandRunner>(runner: &R) -> Self {
+    pub fn probe<R: CommandRunner>(runner: &R, engine: &Engine) -> Self {
+        let active_args = ["is-active", engine.service.as_str()];
         let active = runner
-            .stdout("systemctl", &["is-active", "zapret2"])
+            .stdout("systemctl", &active_args)
             .is_some_and(|out| parse_active(&out));
 
+        let pid_args = ["-x", engine.process.as_str()];
         let pid = runner
-            .stdout("pgrep", &["-x", "nfqws2"])
+            .stdout("pgrep", &pid_args)
             .as_deref()
             .and_then(parse_pid);
 
+        let binary = engine.binary.to_string_lossy();
+        let version_args: Vec<&str> = engine.version_args.iter().map(String::as_str).collect();
         let version = runner
-            .stdout(VERSION_BIN, &["--version"])
+            .stdout(&binary, &version_args)
             .map(|out| parse_version(&out))
-            .unwrap_or_else(|| VERSION_MISSING.to_string());
+            .unwrap_or_else(|| format!("{} not found", engine.process));
 
         let checked_at = runner
             .stdout("date", &["+%H:%M:%S"])
@@ -197,7 +363,7 @@ impl ZapretStatus {
             active,
             pid,
             version,
-            config: CONFIG_PATH.to_string(),
+            config: engine.config.display().to_string(),
             checked_at,
         }
     }
@@ -207,11 +373,11 @@ impl ZapretStatus {
         if self.active { "active" } else { "inactive" }
     }
 
-    /// Human-readable description of the `nfqws2` process.
-    pub fn pid_label(&self) -> String {
+    /// Human-readable description of the engine process.
+    pub fn pid_label(&self, process: &str) -> String {
         match self.pid {
-            Some(pid) => format!("nfqws2 · pid {pid}"),
-            None => "nfqws2 process not running".to_string(),
+            Some(pid) => format!("{process} · pid {pid}"),
+            None => format!("{process} process not running"),
         }
     }
 
@@ -494,12 +660,12 @@ mod tests {
         };
 
         assert_eq!(
-            ZapretStatus::probe(&stub),
+            ZapretStatus::probe(&stub, &Engine::default()),
             ZapretStatus {
                 active: true,
                 pid: Some(4242),
                 version: "nfqws2 v1.2.3".into(),
-                config: CONFIG_PATH.into(),
+                config: SYSTEM_CONFIG_PATH.into(),
                 checked_at: "09:41:00".into(),
             }
         );
@@ -507,12 +673,12 @@ mod tests {
 
     #[test]
     fn probe_degrades_gracefully_when_commands_fail() {
-        let status = ZapretStatus::probe(&Stub::default());
+        let status = ZapretStatus::probe(&Stub::default(), &Engine::default());
 
         assert!(!status.active);
         assert_eq!(status.pid, None);
-        assert_eq!(status.version, VERSION_MISSING);
-        assert_eq!(status.config, CONFIG_PATH);
+        assert_eq!(status.version, "nfqws2 not found");
+        assert_eq!(status.config, SYSTEM_CONFIG_PATH);
         assert_eq!(status.checked_at, "");
     }
 
@@ -523,7 +689,7 @@ mod tests {
             version: Some(""),
             ..Default::default()
         };
-        let status = ZapretStatus::probe(&stub);
+        let status = ZapretStatus::probe(&stub, &Engine::default());
 
         assert!(!status.active);
         assert_eq!(status.version, VERSION_UNKNOWN);
@@ -533,11 +699,11 @@ mod tests {
     fn state_label_reflects_activity() {
         let active = ZapretStatus {
             active: true,
-            ..ZapretStatus::probe(&Stub::default())
+            ..ZapretStatus::probe(&Stub::default(), &Engine::default())
         };
         let inactive = ZapretStatus {
             active: false,
-            ..ZapretStatus::probe(&Stub::default())
+            ..ZapretStatus::probe(&Stub::default(), &Engine::default())
         };
 
         assert_eq!(active.state_label(), "active");
@@ -546,16 +712,16 @@ mod tests {
 
     #[test]
     fn pid_label_reports_pid_or_missing_process() {
-        let mut status = ZapretStatus::probe(&Stub::default());
-        assert_eq!(status.pid_label(), "nfqws2 process not running");
+        let mut status = ZapretStatus::probe(&Stub::default(), &Engine::default());
+        assert_eq!(status.pid_label("nfqws2"), "nfqws2 process not running");
 
         status.pid = Some(777);
-        assert_eq!(status.pid_label(), "nfqws2 · pid 777");
+        assert_eq!(status.pid_label("nfqws2"), "nfqws2 · pid 777");
     }
 
     #[test]
     fn checked_at_label_falls_back_to_em_dash() {
-        let mut status = ZapretStatus::probe(&Stub::default());
+        let mut status = ZapretStatus::probe(&Stub::default(), &Engine::default());
         assert_eq!(status.checked_at_label(), "—");
 
         status.checked_at = "09:41:00".into();
@@ -761,5 +927,115 @@ Inter-|   Receive                                                |  Transmit
             Tab::Settings.description(),
             "Appearance and application preferences"
         );
+    }
+
+    #[test]
+    fn engine_manifest_resolves_relative_paths() {
+        let dir = Path::new("/bundle/engines/myengine");
+        let engine = Engine::from_manifest(
+            "# a comment\nid = myengine\nname = \"My Engine\"\nservice = my-service\nprocess = myd\nbinary = bin/myd\nversion_args = --version -v\nconfig = conf/myd.conf\n",
+            dir,
+        )
+        .unwrap();
+
+        assert_eq!(engine.id, "myengine");
+        assert_eq!(engine.name, "My Engine");
+        assert_eq!(engine.service, "my-service");
+        assert_eq!(engine.process, "myd");
+        assert_eq!(engine.binary, dir.join("bin/myd"));
+        assert_eq!(engine.config, dir.join("conf/myd.conf"));
+        assert_eq!(engine.version_args, vec!["--version", "-v"]);
+    }
+
+    #[test]
+    fn engine_manifest_keeps_absolute_paths_and_defaults() {
+        let dir = Path::new("/bundle/engines/other");
+        let engine = Engine::from_manifest(
+            "id = other\nservice = other\nprocess = otherd\nbinary = /usr/bin/otherd\nconfig = /etc/other.conf\n",
+            dir,
+        )
+        .unwrap();
+
+        assert_eq!(engine.name, "other");
+        assert_eq!(engine.binary, PathBuf::from("/usr/bin/otherd"));
+        assert_eq!(engine.config, PathBuf::from("/etc/other.conf"));
+        assert_eq!(engine.version_args, vec!["--version"]);
+    }
+
+    #[test]
+    fn engine_manifest_requires_core_fields() {
+        let dir = Path::new("/bundle/engines/broken");
+        assert!(Engine::from_manifest("id = broken\nservice = s\nbinary = b\n", dir).is_none());
+        assert!(Engine::from_manifest("", dir).is_none());
+    }
+
+    #[test]
+    fn engine_load_from_dir_reads_manifest() {
+        let dir =
+            std::env::temp_dir().join(format!("zapret-hub-engine-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("engine.conf"),
+            "id = custom\nservice = custom-service\nprocess = customd\nbinary = bin/customd\n",
+        )
+        .unwrap();
+
+        let engine = Engine::load_from_dir(&dir).unwrap();
+        assert_eq!(engine.id, "custom");
+        assert_eq!(engine.binary, dir.join("bin/customd"));
+        assert_eq!(engine.config, dir.join("config"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_discover_from_finds_selected_engine() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-engines-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine_dir = root.join("custom");
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        std::fs::write(
+            engine_dir.join("engine.conf"),
+            "id = custom\nservice = custom-service\nprocess = customd\nbinary = bin/customd\n",
+        )
+        .unwrap();
+
+        let engine = Engine::discover_from(std::slice::from_ref(&root), "custom").unwrap();
+        assert_eq!(engine.id, "custom");
+        assert_eq!(engine.service, "custom-service");
+        assert!(Engine::discover_from(std::slice::from_ref(&root), "missing").is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_uses_engine_fields() {
+        let engine = Engine {
+            id: "custom".into(),
+            name: "Custom DPI".into(),
+            service: "custom-service".into(),
+            process: "customd".into(),
+            binary: PathBuf::from("/opt/custom/dpi"),
+            version_args: vec!["--version".into()],
+            config: PathBuf::from("/opt/custom/config"),
+        };
+        let runner = |program: &str, _args: &[&str]| -> Option<String> {
+            match program {
+                "systemctl" => Some("active\n".to_string()),
+                "pgrep" => Some("77\n".to_string()),
+                "/opt/custom/dpi" => Some("custom v9\n".to_string()),
+                "date" => Some("12:00:00\n".to_string()),
+                _ => None,
+            }
+        };
+
+        let status = ZapretStatus::probe(&runner, &engine);
+        assert!(status.active);
+        assert_eq!(status.pid, Some(77));
+        assert_eq!(status.version, "custom v9");
+        assert_eq!(status.config, "/opt/custom/config");
+        assert_eq!(status.pid_label("customd"), "customd · pid 77");
     }
 }

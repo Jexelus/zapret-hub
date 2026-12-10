@@ -8,13 +8,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use zapret_hub_core::{
-    REFRESH_INTERVAL, TRAFFIC_HISTORY_LEN, Tab, ThemePreference, TrafficPoint, TrafficTelemetry,
-    ZapretStatus, format_rate, read_traffic_counters, short_version,
+    Engine, REFRESH_INTERVAL, TRAFFIC_HISTORY_LEN, Tab, ThemePreference, TrafficPoint,
+    TrafficTelemetry, ZapretStatus, format_rate, read_traffic_counters, short_version,
 };
 
 struct ZapretHub {
     status: ZapretStatus,
     traffic: TrafficTelemetry,
+    engine: Engine,
     active_tab: Tab,
     theme: ThemePreference,
     _appearance: Subscription,
@@ -50,6 +51,9 @@ impl ZapretHub {
             traffic.push(TrafficPoint::default());
         }
 
+        let engine = Engine::discover();
+        let probe_engine = engine.clone();
+
         // Counters at startup are the baseline for the first throughput sample.
         let mut previous = read_traffic_counters().map(|counters| (counters, Instant::now()));
 
@@ -57,9 +61,10 @@ impl ZapretHub {
             loop {
                 cx.background_executor().timer(REFRESH_INTERVAL).await;
                 let (status, counters) = cx
-                    .background_spawn(
-                        async move { (ZapretStatus::read(), read_traffic_counters()) },
-                    )
+                    .background_spawn({
+                        let engine = probe_engine.clone();
+                        async move { (ZapretStatus::read(&engine), read_traffic_counters()) }
+                    })
                     .await;
                 let now = Instant::now();
                 let point = match (counters, previous) {
@@ -94,8 +99,9 @@ impl ZapretHub {
         });
 
         Self {
-            status: ZapretStatus::read(),
+            status: ZapretStatus::read(&engine),
             traffic,
+            engine,
             active_tab: Tab::default(),
             theme,
             _appearance: appearance,
@@ -288,7 +294,7 @@ impl ZapretHub {
                                     .items_center()
                                     .gap_2()
                                     .child(self.dot(cx))
-                                    .child(Label::new("zapret2").text_sm())
+                                    .child(Label::new(self.engine.name.clone()).text_sm())
                                     .child(
                                         Label::new(self.status.state_label())
                                             .text_sm()
@@ -296,7 +302,7 @@ impl ZapretHub {
                                     ),
                             )
                             .child(
-                                Label::new(self.status.pid_label())
+                                Label::new(self.status.pid_label(&self.engine.process))
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground),
                             ),
