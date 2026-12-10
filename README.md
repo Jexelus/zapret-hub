@@ -15,17 +15,19 @@ The **Engine settings** tab is the main dashboard:
   errors are reported inline instead of failing silently;
 - **target checks** for the running engine: HTTP, TLS 1.2, TLS 1.3 and ping
   probes against the endpoints in `check/targets.txt`, with `OK` / `SSL` /
-  `UNSUP` / `ERROR` states for each target;
-- a full-width card pinned to the bottom with the loaded **version**, the active
-  **config** path and the **last check** time;
+  `UNSUP` / `ERROR` states for each target. The card and the bottom info card
+  show which strategy the config currently loads;
+- a full-width card pinned to the bottom with the **strategy**, **version**, the
+  active **config** path and the **last check** time;
 - auto-refresh every 2 s.
 
 The **Strategies** tab shows one card per preset:
 
 - 27 bundled presets (three from upstream zapret2 and 24 from Flowseal), plus a
   git repository loader that clones or updates a remote set into the user cache;
-- every card has its own **Validate** button. **Validate all** checks the presets
-  one after another and updates each card as it goes;
+- every card has its own **Check** button that runs the preset against the target
+  endpoints in an isolated network namespace. **Check all** runs the presets one
+  after another and updates each card as it goes;
 - clicking a card shows its fully expanded `nfqws2` options.
 
 The **Hosts** tab lists the host and IP list files used by the strategy presets
@@ -111,28 +113,34 @@ DNS-hijack errors become `SSL`, unsupported curl/TLS options become `UNSUP`,
 successful requests become `OK`, everything else is `ERROR`. No proxy is used
 and every request has a 5 s timeout.
 
-These checks run against **the engine the service is running now**.
+These checks run against **the engine the service is running now**; the card
+shows which strategy the config currently loads.
 
-## Isolated strategy validation
+## Isolated strategy checks
 
-Each strategy card validates its preset with:
+Each **Check** button on a strategy card runs that preset without touching the
+active one:
 
-```text
-nfqws2 --dry-run --qnum=20000 <expanded strategy options>
-```
+1. The app copies the engine binary, Lua helpers and lists to a temporary
+   directory and writes the expanded preset arguments one per line.
+2. `check/run-strategy.sh` runs as root (`sudo -n`, falling back to `pkexec`).
+3. The script creates a throwaway network namespace with a veth pair and NAT,
+   starts a private `nfqws2` on a separate NFQUEUE and queues only HTTP/TLS
+   traffic inside that namespace.
+4. The sandbox subnet is marked with `0x40000000`, so the host's running
+   zapret2 skips those packets. The currently active strategy keeps running
+   unchanged.
+5. Every target gets the same HTTP / TLS 1.2 / TLS 1.3 probes as the normal
+   target check, then the namespace, rules and `nfqws2` are removed.
 
-`--dry-run` parses every option, loads the Lua helpers and blobs, and verifies
-that all host lists and ipsets exist, then exits. It needs **no root**, installs
-**no firewall rule** and never touches the NFQUEUE, so the strategy that the
-service is currently running keeps working unchanged. This is why the batch
-button can validate all 27 presets safely and sequentially.
+**Check all** repeats this for every preset sequentially inside one sandbox run
+and can take a few minutes. The result on each card is the number of successful
+probes, for example `36/36 OK`.
 
-A full connectivity test in isolation is the next step: run `nfqws2` and `curl`
-inside a separate network namespace or a rootless container, add a temporary
-nftables queue rule only there, and compare target results per preset. That
-needs `unshare` plus `slirp4netns`/`pasta`, or a container runtime with
-`NET_ADMIN`; the app currently reports the dry-run result and does not start
-such a sandbox automatically.
+Root is needed to create the namespace and the temporary nftables queue. The
+app tries passwordless `sudo -n` first and then `pkexec`; both are reported
+inline if they fail. The check script lives at
+[`engines/zapret2/check/run-strategy.sh`](engines/zapret2/check/run-strategy.sh).
 
 ## Current scope
 
@@ -144,7 +152,7 @@ the systemd unit still starts zapret2 with its installed config.
 ## Roadmap
 
 - Apply a selected strategy by writing it into the zapret2 config.
-- Run connectivity checks in an isolated network namespace or container.
+- Stream per-preset progress during `Check all`.
 - Show recent `journalctl -u zapret2` lines.
 - Toggle individual profiles (Discord, QUIC, media ports).
 
@@ -173,8 +181,9 @@ cargo test -p zapret-hub-core
 Command execution is abstracted behind the `CommandRunner` trait, so tests use
 canned stdout and never call real `systemctl`/`pgrep`/`nfqws2`/`git`/`curl`.
 Traffic tests parse canned `/proc/net/dev` text; target-check tests parse canned
-curl and ping output. Strategy parsing, service control, git caching, target
-parsing and status classification are covered the same way.
+curl and ping output; sandbox tests parse canned script output and prepare fake
+engine trees. Strategy parsing, service control, git caching, target parsing and
+status classification are covered the same way.
 
 `cargo test --workspace` additionally builds and tests the GUI crate (compiles
 GPUI, so it is slow).

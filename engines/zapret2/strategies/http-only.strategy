@@ -7,4 +7,5 @@
 id = http-only
 name = HTTP only
 description = Plain HTTP desynchronization from the upstream default set
-args = --filter-tcp=80 --filter-l7=http <HOSTLIST> --payload=http_req --lua-desync=fake:blob=fake_default_http:tcp_md5 --lua-desync=multisplit:pos=method+2
+args = --lua-init=@<LUA>/zapret-lib.lua --lua-init=@<LUA>/zapret-antidpi.lua \
+    --filter-tcp=80 --filter-l7=http <HOSTLIST> --payload=http_req --lua-desync=fake:blob=fake_default_http:tcp_md5 --lua-desync=multisplit:pos=method+2

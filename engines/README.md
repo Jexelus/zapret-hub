@@ -16,6 +16,7 @@ engines/
     lists/               host and IP lists referenced by the presets
     lua/                 Lua helpers loaded by the presets
     check/targets.txt    default endpoints for target checks
+    check/run-strategy.sh isolated strategy check runner
     LICENSE              upstream MIT license
     LICENSE-flowseal.txt Flowseal MIT license
     SOURCE.md            upstream version, artifact and SHA256
@@ -84,9 +85,11 @@ plain paths, not placeholders.
   (MIT). The provenance and the exact list of adaptations are in
   [`zapret2/SOURCE-flowseal.md`](zapret2/SOURCE-flowseal.md).
 
-Every preset is validated with `nfqws2 --dry-run --qnum=20000 <args>` before it
-is shown as valid. This loads the Lua helpers, blobs and lists but installs no
-firewall rule and does not touch the running service.
+Every preset can be checked from its card. `check/run-strategy.sh` copies the
+engine runtime to a temporary directory, runs the preset in a throwaway network
+namespace with its own NFQUEUE, and probes the targets from
+`check/targets.txt`. The host's running strategy is bypassed by marking the
+sandbox subnet, so checking a preset does not disturb it.
 
 The app also loads strategy sets from git. A repository may keep `*.strategy`
 files at its root or in a `strategies/` subdirectory; the subdirectory wins when

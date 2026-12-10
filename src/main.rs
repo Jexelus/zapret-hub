@@ -11,13 +11,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use zapret_hub_core::{
-    CHECK_TIMEOUT_SECS, CheckProtocol, CheckStatus, CheckTarget, Engine, HostList, PingStatus,
-    REFRESH_INTERVAL, ServiceAction, Strategy, SystemCommands, TRAFFIC_HISTORY_LEN, Tab,
-    ThemePreference, TrafficPoint, TrafficTelemetry, ZapretStatus, control_service,
-    discover_host_lists, fetch_strategy_repo, format_rate, host_list_meta, load_strategies,
-    merge_strategies, parse_check_targets, probe_ping, probe_target, read_host_list,
+    ActiveStrategy, CHECK_TIMEOUT_SECS, CheckProtocol, CheckStatus, CheckTarget, CommandRunner,
+    Engine, HostList, PingStatus, REFRESH_INTERVAL, SandboxLine, ServiceAction, Strategy,
+    SystemCommands, TRAFFIC_HISTORY_LEN, Tab, ThemePreference, TrafficPoint, TrafficTelemetry,
+    ZapretStatus, control_service, discover_host_lists, fetch_strategy_repo, format_rate,
+    host_list_meta, load_strategies, merge_strategies, parse_check_targets, parse_sandbox_output,
+    prepare_sandbox, probe_ping, probe_target, read_active_strategy, read_host_list,
     read_traffic_counters, short_version, strategy_cache_root, strategy_repo_dir,
-    strategy_repo_search_dir, validate_strategy, write_host_list,
+    strategy_repo_search_dir, write_host_list,
 };
 
 /// A one-line success or failure message shown under a control group.
@@ -35,11 +36,11 @@ struct TargetRow {
     ping: Option<PingStatus>,
 }
 
-/// Per-strategy validation state shown on the card.
+/// Per-strategy isolated check state shown on the card.
 #[derive(Clone)]
-enum ValidationUi {
+enum CheckUi {
     Running,
-    Ok,
+    Done { ok: usize, total: usize },
     Failed(String),
 }
 
@@ -81,6 +82,71 @@ fn run_target(target: &CheckTarget) -> TargetRow {
     }
 }
 
+/// Prepares the sandbox and runs `check/run-strategy.sh` with root.
+fn run_sandbox_blocking(
+    engine: Engine,
+    strategies: Vec<Strategy>,
+    targets: Vec<CheckTarget>,
+) -> Result<Vec<SandboxLine>, String> {
+    let script = engine.check_dir().join("run-strategy.sh");
+    if !script.is_file() {
+        return Err(format!("check script not found: {}", script.display()));
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "zapret-hub-check-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+
+    let inputs = match prepare_sandbox(&engine, &strategies, &targets, &dir) {
+        Ok(inputs) => inputs,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(err);
+        }
+    };
+
+    let script_arg = script.to_string_lossy().into_owned();
+    let workdir = inputs.dir.to_string_lossy().into_owned();
+    let binary = inputs.engine.binary.to_string_lossy().into_owned();
+    let timeout = CHECK_TIMEOUT_SECS.to_string();
+    let base = vec![
+        "sh",
+        script_arg.as_str(),
+        workdir.as_str(),
+        binary.as_str(),
+        timeout.as_str(),
+    ];
+
+    let mut sudo_args = vec!["-n"];
+    sudo_args.extend(base.iter().copied());
+    let mut outcome = SystemCommands.run("sudo", &sudo_args);
+    if !outcome.success {
+        outcome = SystemCommands.run("pkexec", &base);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    if outcome.success {
+        Ok(parse_sandbox_output(&outcome.stdout))
+    } else {
+        Err(last_line(&outcome.stderr)
+            .or_else(|| last_line(&outcome.stdout))
+            .unwrap_or_else(|| "isolated check failed".to_string()))
+    }
+}
+
+fn last_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
 struct ZapretHub {
     status: ZapretStatus,
     traffic: TrafficTelemetry,
@@ -99,9 +165,10 @@ struct ZapretHub {
     check_rows: Vec<TargetRow>,
     check_busy: bool,
     check_notice: Option<Notice>,
-    validation: HashMap<String, ValidationUi>,
-    validation_busy: bool,
-    validation_notice: Option<Notice>,
+    sandbox_checks: HashMap<String, CheckUi>,
+    sandbox_busy: bool,
+    sandbox_notice: Option<Notice>,
+    active_strategy: Option<ActiveStrategy>,
     hosts_files: Vec<HostList>,
     hosts_selected: Option<usize>,
     hosts_editor: Entity<TextareaState>,
@@ -143,6 +210,7 @@ impl ZapretHub {
         let engine = Engine::discover();
         let bundled_strategies = load_strategies(&engine.strategy_dir());
         let strategies = bundled_strategies.clone();
+        let active_strategy = read_active_strategy(&engine, &strategies);
         let check_targets = load_check_targets(&engine);
         let check_rows = check_targets
             .iter()
@@ -211,6 +279,7 @@ impl ZapretHub {
                 if this
                     .update(cx, |view, cx| {
                         view.status = status;
+                        view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
                         if let Some(point) = point {
                             view.traffic.push(point);
                         }
@@ -241,9 +310,10 @@ impl ZapretHub {
             check_rows,
             check_busy: false,
             check_notice: None,
-            validation: HashMap::new(),
-            validation_busy: false,
-            validation_notice: None,
+            sandbox_checks: HashMap::new(),
+            sandbox_busy: false,
+            sandbox_notice: None,
+            active_strategy,
             hosts_files,
             hosts_selected,
             hosts_editor,
@@ -339,7 +409,8 @@ impl ZapretHub {
                         view.strategies = merge_strategies(remote, view.bundled_strategies.clone());
                         let ids: Vec<String> =
                             view.strategies.iter().map(|s| s.id.clone()).collect();
-                        view.validation.retain(|id, _| ids.contains(id));
+                        view.sandbox_checks.retain(|id, _| ids.contains(id));
+                        view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
                         view.strategy_notice = Some(Notice {
                             ok: true,
                             text: format!("Loaded {count} strategies from the repository"),
@@ -402,50 +473,57 @@ impl ZapretHub {
         .detach();
     }
 
-    /// Validates one preset with `nfqws2 --dry-run` in the background.
-    fn validate_one(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.validation_busy {
+    /// Runs an isolated reachability check for one preset.
+    fn check_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sandbox_busy {
             return;
         }
-        let Some(strategy) = self
+        let strategies: Vec<Strategy> = self
             .strategies
             .iter()
-            .find(|strategy| strategy.id == id)
+            .filter(|strategy| strategy.id == id)
             .cloned()
-        else {
-            return;
-        };
+            .collect();
+        self.run_sandbox(strategies, cx);
+    }
 
-        self.validation_busy = true;
-        self.validation
-            .insert(id.to_string(), ValidationUi::Running);
-        self.validation_notice = Some(Notice {
+    /// Runs the isolated reachability check for every preset, one after another.
+    fn check_all_strategies(&mut self, cx: &mut Context<Self>) {
+        if self.sandbox_busy || self.strategies.is_empty() {
+            return;
+        }
+        self.run_sandbox(self.strategies.clone(), cx);
+    }
+
+    fn run_sandbox(&mut self, strategies: Vec<Strategy>, cx: &mut Context<Self>) {
+        if strategies.is_empty() {
+            return;
+        }
+
+        self.sandbox_busy = true;
+        for strategy in &strategies {
+            self.sandbox_checks
+                .insert(strategy.id.clone(), CheckUi::Running);
+        }
+        let ids: Vec<String> = strategies.iter().map(|s| s.id.clone()).collect();
+        let total = strategies.len();
+        self.sandbox_notice = Some(Notice {
             ok: true,
-            text: format!("Validating {}…", strategy.name),
+            text: format!(
+                "Running isolated checks for {total} preset(s) in a temporary network namespace…"
+            ),
         });
         cx.notify();
 
         let engine = self.engine.clone();
+        let targets = self.check_targets.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { validate_strategy(&SystemCommands, &engine, &strategy) },
-                )
+                .background_spawn(async move { run_sandbox_blocking(engine, strategies, targets) })
                 .await;
             this.update(cx, |view, cx| {
-                view.validation_busy = false;
-                view.validation.insert(
-                    result.id.clone(),
-                    if result.ok {
-                        ValidationUi::Ok
-                    } else {
-                        ValidationUi::Failed(result.message.clone())
-                    },
-                );
-                view.validation_notice = Some(Notice {
-                    ok: result.ok,
-                    text: format!("{}: {}", result.id, result.message),
-                });
+                view.sandbox_busy = false;
+                view.apply_sandbox_result(result, &ids);
                 cx.notify();
             })
             .ok();
@@ -453,69 +531,71 @@ impl ZapretHub {
         .detach();
     }
 
-    /// Validates every preset one after another, updating each card as it goes.
-    fn validate_all(&mut self, cx: &mut Context<Self>) {
-        if self.validation_busy || self.strategies.is_empty() {
-            return;
-        }
-
-        self.validation_busy = true;
-        for strategy in &self.strategies {
-            self.validation
-                .insert(strategy.id.clone(), ValidationUi::Running);
-        }
-        let total = self.strategies.len();
-        self.validation_notice = Some(Notice {
-            ok: true,
-            text: format!("Validating 0/{total}…"),
-        });
-        cx.notify();
-
-        let engine = self.engine.clone();
-        let strategies = self.strategies.clone();
-        cx.spawn(async move |this, cx| {
-            let mut valid = 0;
-            for (index, strategy) in strategies.into_iter().enumerate() {
-                let engine = engine.clone();
-                let result = cx
-                    .background_spawn(async move {
-                        validate_strategy(&SystemCommands, &engine, &strategy)
-                    })
-                    .await;
-                if result.ok {
-                    valid += 1;
+    fn apply_sandbox_result(&mut self, result: Result<Vec<SandboxLine>, String>, ids: &[String]) {
+        match result {
+            Ok(lines) => {
+                let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
+                let mut failures: HashMap<String, String> = HashMap::new();
+                for line in lines {
+                    match line {
+                        SandboxLine::Probe(probe) => {
+                            let entry = counts.entry(probe.strategy_id).or_insert((0, 0));
+                            entry.1 += 1;
+                            if probe.status.is_ok() {
+                                entry.0 += 1;
+                            }
+                        }
+                        SandboxLine::StrategyFailed {
+                            strategy_id,
+                            message,
+                        } => {
+                            failures.insert(strategy_id, message);
+                        }
+                    }
                 }
-                let done = index + 1;
 
-                this.update(cx, |view, cx| {
-                    view.validation.insert(
-                        result.id.clone(),
-                        if result.ok {
-                            ValidationUi::Ok
-                        } else {
-                            ValidationUi::Failed(result.message.clone())
-                        },
-                    );
-                    view.validation_notice = Some(Notice {
-                        ok: true,
-                        text: format!("Validating {done}/{total}… {valid} valid"),
-                    });
-                    cx.notify();
-                })
-                .ok();
-            }
+                let mut ok_total = 0;
+                let mut total = 0;
+                for id in ids {
+                    if let Some(message) = failures.remove(id) {
+                        self.sandbox_checks
+                            .insert(id.clone(), CheckUi::Failed(shorten(&message, 140)));
+                        continue;
+                    }
+                    match counts.remove(id) {
+                        Some((ok, probes)) if probes > 0 => {
+                            ok_total += ok;
+                            total += probes;
+                            self.sandbox_checks
+                                .insert(id.clone(), CheckUi::Done { ok, total: probes });
+                        }
+                        _ => {
+                            self.sandbox_checks
+                                .insert(id.clone(), CheckUi::Failed("no probes ran".to_string()));
+                        }
+                    }
+                }
 
-            this.update(cx, |view, cx| {
-                view.validation_busy = false;
-                view.validation_notice = Some(Notice {
-                    ok: valid == total,
-                    text: format!("{valid} of {total} presets valid"),
+                self.sandbox_notice = Some(Notice {
+                    ok: total > 0 && ok_total == total,
+                    text: if total == 0 {
+                        "no probe results returned".to_string()
+                    } else {
+                        format!("{ok_total}/{total} probes OK")
+                    },
                 });
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            }
+            Err(err) => {
+                for id in ids {
+                    self.sandbox_checks
+                        .insert(id.clone(), CheckUi::Failed(err.clone()));
+                }
+                self.sandbox_notice = Some(Notice {
+                    ok: false,
+                    text: err,
+                });
+            }
+        }
     }
 
     fn select_host_list(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -608,6 +688,13 @@ impl ZapretHub {
 
     fn mono(&self, cx: &Context<Self>) -> SharedString {
         cx.theme().mono_font_family.clone()
+    }
+
+    fn active_strategy_label(&self) -> String {
+        self.active_strategy
+            .as_ref()
+            .map(ActiveStrategy::label)
+            .unwrap_or_else(|| "unknown".to_string())
     }
 
     fn field(&self, label: &'static str, value: &str, cx: &Context<Self>) -> Div {
@@ -854,7 +941,7 @@ impl ZapretHub {
             .into_any_element()
     }
 
-    /// Strategy presets with per-card validation and a sequential batch check.
+    /// Strategy presets with per-card isolated checks and a sequential batch run.
     fn render_strategies(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .v_flex()
@@ -893,11 +980,13 @@ impl ZapretHub {
 
     fn render_strategy_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let total = self.strategies.len();
-        let checked = self.validation.len();
-        let valid = self
-            .validation
+        let checked = self.sandbox_checks.len();
+        let passing = self
+            .sandbox_checks
             .values()
-            .filter(|state| matches!(state, ValidationUi::Ok))
+            .filter(
+                |state| matches!(state, CheckUi::Done { ok, total } if *total > 0 && ok == total),
+            )
             .count();
         let muted = cx.theme().muted_foreground;
 
@@ -920,32 +1009,34 @@ impl ZapretHub {
                             .child(Label::new("Strategies").text_sm().font_medium())
                             .child(
                                 Label::new(format!(
-                                    "{total} presets · {valid} valid of {checked} checked"
+                                    "{total} presets · {passing} passing · {checked} checked"
                                 ))
                                 .text_xs()
                                 .text_color(muted),
                             ),
                     )
                     .child(
-                        Button::new("validate-all")
-                            .label(if self.validation_busy {
+                        Button::new("check-all")
+                            .label(if self.sandbox_busy {
                                 "Checking…"
                             } else {
-                                "Validate all"
+                                "Check all"
                             })
                             .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| this.validate_all(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.check_all_strategies(cx))),
                     ),
             )
-            .children(self.validation_notice.iter().map(|notice| {
+            .children(self.sandbox_notice.iter().map(|notice| {
                 Label::new(notice.text.clone())
                     .text_xs()
                     .text_color(if notice.ok { muted } else { cx.theme().danger })
             }))
             .child(
-                Label::new("Validation runs nfqws2 --dry-run; the running service is not touched")
-                    .text_xs()
-                    .text_color(muted),
+                Label::new(
+                    "Isolated checks use a temporary network namespace; the running service is untouched",
+                )
+                .text_xs()
+                .text_color(muted),
             )
             .into_any_element()
     }
@@ -1046,6 +1137,7 @@ impl ZapretHub {
                 div()
                     .id("strategy-args")
                     .h(px(96.))
+                    .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
                     .child(
@@ -1058,30 +1150,32 @@ impl ZapretHub {
             .into_any_element()
     }
 
-    /// One preset card with its own validation button and status.
+    /// One preset card with its own isolated check button and status.
     fn render_strategy_card(&self, strategy: &Strategy, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected_strategy.as_deref() == Some(strategy.id.as_str());
         let mono = self.mono(cx);
         let muted = cx.theme().muted_foreground;
-        let (status_text, status_color) = match self.validation.get(&strategy.id) {
-            Some(ValidationUi::Running) => ("checking…", muted),
-            Some(ValidationUi::Ok) => ("valid", cx.theme().success),
-            Some(ValidationUi::Failed(_)) => ("invalid", cx.theme().danger),
-            None => ("—", muted),
+        let (status_text, status_color) = match self.sandbox_checks.get(&strategy.id) {
+            Some(CheckUi::Running) => ("checking…".to_string(), muted),
+            Some(CheckUi::Done { ok, total }) if ok == total => {
+                (format!("{ok}/{total} OK"), cx.theme().success)
+            }
+            Some(CheckUi::Done { ok, total }) => (format!("{ok}/{total} OK"), cx.theme().danger),
+            Some(CheckUi::Failed(_)) => ("failed".to_string(), cx.theme().danger),
+            None => ("—".to_string(), muted),
         };
-        let failure = match self.validation.get(&strategy.id) {
-            Some(ValidationUi::Failed(message)) => shorten(message, 110),
-            _ => String::new(),
+        let failure = match self.sandbox_checks.get(&strategy.id) {
+            Some(CheckUi::Failed(message)) => Some(shorten(message, 110)),
+            _ => None,
         };
         let select_id = strategy.id.clone();
-        let validate_id = strategy.id.clone();
+        let check_id = strategy.id.clone();
 
         div()
             .id(format!("strategy-card-{}", strategy.id))
             .v_flex()
             .flex_1()
             .min_w_0()
-            .h(px(150.))
             .gap_2()
             .p_3()
             .rounded_lg()
@@ -1129,21 +1223,21 @@ impl ZapretHub {
                     .whitespace_nowrap()
                     .text_ellipsis(),
             )
-            .child(
-                Label::new(failure)
+            .children(failure.map(|message| {
+                Label::new(message)
                     .text_xs()
                     .text_color(cx.theme().danger)
                     .whitespace_nowrap()
-                    .text_ellipsis(),
-            )
+                    .text_ellipsis()
+            }))
             .child(
                 div().h_flex().w_full().justify_end().child(
-                    Button::new(format!("validate-{}", strategy.id))
-                        .label("Validate")
+                    Button::new(format!("check-{}", strategy.id))
+                        .label("Check")
                         .small()
                         .secondary()
                         .on_click(
-                            cx.listener(move |this, _, _, cx| this.validate_one(&validate_id, cx)),
+                            cx.listener(move |this, _, _, cx| this.check_strategy(&check_id, cx)),
                         ),
                 ),
             )
@@ -1252,6 +1346,14 @@ impl ZapretHub {
                                 Label::new("HTTP, TLS and ping probes against the active engine")
                                     .text_xs()
                                     .text_color(muted),
+                            )
+                            .child(
+                                Label::new(format!(
+                                    "Active strategy: {}",
+                                    self.active_strategy_label()
+                                ))
+                                .text_xs()
+                                .text_color(muted),
                             ),
                     )
                     .child(
@@ -1361,15 +1463,13 @@ impl ZapretHub {
             .child(Label::new(text).text_xs().text_color(color))
     }
 
-    /// Version and config card docked at the bottom of the Engine settings tab.
+    /// Strategy, version and config card docked at the bottom of the Engine settings tab.
     fn render_version_card(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .h_flex()
+            .v_flex()
             .w_full()
             .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .gap_6()
+            .gap_3()
             .p_5()
             .rounded_xl()
             .border_1()
@@ -1378,8 +1478,21 @@ impl ZapretHub {
             .child(
                 div()
                     .h_flex()
-                    .flex_1()
-                    .min_w_0()
+                    .w_full()
+                    .items_end()
+                    .justify_between()
+                    .gap_6()
+                    .child(
+                        self.field("Strategy", &self.active_strategy_label(), cx)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(self.field("Last check", &self.status.checked_at_label(), cx)),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
                     .items_center()
                     .gap_8()
                     .child(
@@ -1392,14 +1505,6 @@ impl ZapretHub {
                             .flex_1()
                             .min_w_0(),
                     ),
-            )
-            .child(
-                div()
-                    .h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_4()
-                    .child(self.field("Last check", &self.status.checked_at_label(), cx)),
             )
             .into_any_element()
     }

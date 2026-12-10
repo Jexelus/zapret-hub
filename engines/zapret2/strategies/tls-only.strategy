@@ -6,4 +6,5 @@
 id = tls-only
 name = TLS only
 description = HTTPS desynchronization from the upstream default set
-args = --filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000 --lua-desync=multidisorder:pos=1,midsld
+args = --lua-init=@<LUA>/zapret-lib.lua --lua-init=@<LUA>/zapret-antidpi.lua \
+    --filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000 --lua-desync=multidisorder:pos=1,midsld

@@ -9,6 +9,7 @@
 //! substitute canned output instead of touching the real system.
 
 use std::collections::VecDeque;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -793,10 +794,13 @@ impl Strategy {
 /// `engine`.
 pub fn expand_strategy_args(args: &str, engine: &Engine) -> String {
     let root = engine.root.to_string_lossy();
+    let hostlist = format!("--hostlist={root}/lists/list-general.txt");
     args.replace("<ENGINE>", &root)
         .replace("<LISTS>", &format!("{root}/lists"))
         .replace("<LUA>", &format!("{root}/lua"))
         .replace("<BIN>", &format!("{root}/bin"))
+        .replace("<HOSTLIST_NOAUTO>", &hostlist)
+        .replace("<HOSTLIST>", &hostlist)
 }
 
 /// Splits a shell-like option string into arguments.
@@ -911,6 +915,321 @@ fn last_line(text: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_string)
+}
+
+/// Strategy currently configured in the engine's config file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveStrategy {
+    /// Preset name, or `Custom configuration` when nothing matched.
+    pub name: String,
+    /// Matched preset id, when the config equals a known preset.
+    pub matched: Option<String>,
+    /// Number of profiles in the configured strategy.
+    pub profiles: usize,
+}
+
+impl ActiveStrategy {
+    /// Short label for the UI.
+    pub fn label(&self) -> String {
+        match &self.matched {
+            Some(_) => self.name.clone(),
+            None => format!("custom · {} profiles", self.profiles),
+        }
+    }
+}
+
+/// Extracts the `NFQWS2_OPT` value from a zapret2 config file.
+///
+/// Handles quoted values that span several lines, single-quoted values and a
+/// bare value terminated by the end of the line.
+pub fn parse_nfqws2_opt(text: &str) -> Option<String> {
+    const KEY: &str = "NFQWS2_OPT=";
+    let start = text.find(KEY)? + KEY.len();
+    let rest = text[start..].trim_start_matches([' ', '\t']);
+    let quote = rest.chars().next()?;
+
+    if quote == '"' || quote == '\'' {
+        let mut value = String::new();
+        let mut chars = rest[quote.len_utf8()..].chars();
+        while let Some(ch) = chars.next() {
+            if ch == quote {
+                return Some(value);
+            }
+            if ch == '\\' && quote == '"' {
+                if let Some(next) = chars.next() {
+                    value.push(next);
+                }
+            } else {
+                value.push(ch);
+            }
+        }
+        Some(value)
+    } else {
+        rest.lines().next().map(|line| line.trim().to_string())
+    }
+}
+
+/// Reads the configured strategy and matches it against the known presets.
+///
+/// Both the raw preset arguments (with `<HOSTLIST>` placeholders) and the
+/// expanded arguments are compared, so a config written by either path is
+/// recognised. A config that matches nothing is reported as a custom strategy.
+pub fn read_active_strategy(engine: &Engine, strategies: &[Strategy]) -> Option<ActiveStrategy> {
+    let text = std::fs::read_to_string(&engine.config).ok()?;
+    let args = parse_nfqws2_opt(&text)?;
+    let normalized = normalize_args(&args);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let profiles = normalized.matches("--new").count() + 1;
+    for strategy in strategies {
+        if normalized == normalize_args(&strategy.args)
+            || normalized == normalize_args(&strategy.expand_args(engine))
+        {
+            return Some(ActiveStrategy {
+                name: strategy.name.clone(),
+                matched: Some(strategy.id.clone()),
+                profiles,
+            });
+        }
+    }
+
+    Some(ActiveStrategy {
+        name: "Custom configuration".to_string(),
+        matched: None,
+        profiles,
+    })
+}
+
+fn normalize_args(args: &str) -> String {
+    args.replace(['"', '\''], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One target/protocol result from an isolated strategy run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxProbe {
+    /// Strategy that was running during the probe.
+    pub strategy_id: String,
+    /// Display name of the target.
+    pub target: String,
+    /// Protocol that was probed.
+    pub protocol: CheckProtocol,
+    /// Probe classification.
+    pub status: CheckStatus,
+}
+
+/// A line of output produced by `check/run-strategy.sh`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SandboxLine {
+    /// One target/protocol result.
+    Probe(SandboxProbe),
+    /// The strategy could not be started inside the sandbox.
+    StrategyFailed {
+        /// Strategy id.
+        strategy_id: String,
+        /// Last line of the engine log.
+        message: String,
+    },
+}
+
+/// Parses the tab-separated output of `check/run-strategy.sh`.
+pub fn parse_sandbox_output(text: &str) -> Vec<SandboxLine> {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        match fields.next() {
+            Some("probe") => {
+                let Some(strategy_id) = fields.next() else {
+                    continue;
+                };
+                let Some(target) = fields.next() else {
+                    continue;
+                };
+                let Some(protocol) = fields.next().and_then(check_protocol_from_label) else {
+                    continue;
+                };
+                let Some(status) = fields.next().and_then(check_status_from_label) else {
+                    continue;
+                };
+                lines.push(SandboxLine::Probe(SandboxProbe {
+                    strategy_id: strategy_id.to_string(),
+                    target: target.to_string(),
+                    protocol,
+                    status,
+                }));
+            }
+            Some("failed") => {
+                let Some(strategy_id) = fields.next() else {
+                    continue;
+                };
+                let message = fields.collect::<Vec<_>>().join("\t");
+                lines.push(SandboxLine::StrategyFailed {
+                    strategy_id: strategy_id.to_string(),
+                    message,
+                });
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+fn check_protocol_from_label(label: &str) -> Option<CheckProtocol> {
+    CheckProtocol::ALL
+        .into_iter()
+        .find(|protocol| protocol.label() == label)
+}
+
+fn check_status_from_label(label: &str) -> Option<CheckStatus> {
+    match label {
+        "OK" => Some(CheckStatus::Ok),
+        "SSL" => Some(CheckStatus::Ssl),
+        "UNSUP" => Some(CheckStatus::Unsupported),
+        "ERROR" => Some(CheckStatus::Error),
+        _ => None,
+    }
+}
+
+/// Prepared inputs for an isolated strategy run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxInputs {
+    /// Directory with `order.txt`, `targets.tsv`, `<id>.args` and `engine/`.
+    pub dir: PathBuf,
+    /// Engine copy whose paths are used by the expanded strategy arguments.
+    pub engine: Engine,
+    /// Strategies that have an args file, in check order.
+    pub strategy_ids: Vec<String>,
+}
+
+/// Copies the engine runtime and writes the sandbox input files.
+///
+/// The engine copy is world-readable so the privilege-dropping `nfqws2` can
+/// load its Lua helpers, blobs and lists. Strategy arguments are written one
+/// per line, which the script reads into its argv without shell evaluation.
+pub fn prepare_sandbox(
+    engine: &Engine,
+    strategies: &[Strategy],
+    targets: &[CheckTarget],
+    dir: &Path,
+) -> Result<SandboxInputs, String> {
+    let bin_src = engine.root.join("bin");
+    if !bin_src.is_dir() {
+        return Err("isolated checks need the bundled engine layout (bin/)".to_string());
+    }
+
+    std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+
+    let mut sandbox = engine.clone();
+    sandbox.root = dir.join("engine");
+    let binary_name = engine
+        .binary
+        .file_name()
+        .ok_or_else(|| "engine binary path has no file name".to_string())?;
+    sandbox.binary = sandbox.root.join("bin").join(binary_name);
+
+    copy_tree(&bin_src, &sandbox.root.join("bin"))?;
+    for part in ["lua", "lists"] {
+        let src = engine.root.join(part);
+        if src.is_dir() {
+            copy_tree(&src, &sandbox.root.join(part))?;
+        }
+    }
+
+    let mut targets_text = String::new();
+    for target in targets {
+        let Some(url) = &target.url else {
+            continue;
+        };
+        if url.chars().any(|ch| ch == '\n' || ch == '\t') {
+            continue;
+        }
+        let name = target.name.replace(['\n', '\t'], " ");
+        targets_text.push_str(&name);
+        targets_text.push('\t');
+        targets_text.push_str(url);
+        targets_text.push('\n');
+    }
+    if targets_text.is_empty() {
+        return Err("no URL targets to check".to_string());
+    }
+    std::fs::write(dir.join("targets.tsv"), targets_text).map_err(|err| err.to_string())?;
+
+    let mut order = String::new();
+    let mut ids = Vec::new();
+    for strategy in strategies {
+        if !safe_strategy_id(&strategy.id) {
+            continue;
+        }
+        let args = split_args(&strategy.expand_args(&sandbox));
+        if args.is_empty()
+            || args
+                .iter()
+                .any(|arg| arg.chars().any(|ch| ch == '\n' || ch == '\t'))
+        {
+            continue;
+        }
+
+        let mut body = String::new();
+        for arg in &args {
+            body.push_str(arg);
+            body.push('\n');
+        }
+        std::fs::write(dir.join(format!("{}.args", strategy.id)), body)
+            .map_err(|err| err.to_string())?;
+        order.push_str(&strategy.id);
+        order.push('\n');
+        ids.push(strategy.id.clone());
+    }
+    if ids.is_empty() {
+        return Err("no strategies to check".to_string());
+    }
+    std::fs::write(dir.join("order.txt"), order).map_err(|err| err.to_string())?;
+
+    Ok(SandboxInputs {
+        dir: dir.to_path_buf(),
+        engine: sandbox,
+        strategy_ids: ids,
+    })
+}
+
+fn safe_strategy_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest).map_err(|err| format!("{}: {err}", dest.display()))?;
+    let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755));
+
+    let entries = std::fs::read_dir(src).map_err(|err| format!("{}: {err}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let kind = entry.file_type().map_err(|err| err.to_string())?;
+        let target = dest.join(entry.file_name());
+
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)
+                .map_err(|err| format!("{}: {err}", target.display()))?;
+            let executable = entry
+                .metadata()
+                .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false);
+            let mode = if executable { 0o755 } else { 0o644 };
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode));
+        }
+    }
+    Ok(())
 }
 
 /// One host or IP list file shown in the Hosts tab.
@@ -2335,9 +2654,8 @@ Inter-|   Receive                                                |  Transmit
     #[test]
     fn strategy_expand_args_replaces_engine_placeholders() {
         let engine = custom_engine();
-        let args =
-            "--lua-init=@<LUA>/blobs.lua --hostlist=<LISTS>/g.txt --blob=<BIN>/x.bin --x=<ENGINE>";
-        let expanded = "--lua-init=@/bundle/engines/custom/lua/blobs.lua --hostlist=/bundle/engines/custom/lists/g.txt --blob=/bundle/engines/custom/bin/x.bin --x=/bundle/engines/custom";
+        let args = "--lua-init=@<LUA>/blobs.lua --hostlist=<LISTS>/g.txt --blob=<BIN>/x.bin --x=<ENGINE> <HOSTLIST> <HOSTLIST_NOAUTO>";
+        let expanded = "--lua-init=@/bundle/engines/custom/lua/blobs.lua --hostlist=/bundle/engines/custom/lists/g.txt --blob=/bundle/engines/custom/bin/x.bin --x=/bundle/engines/custom --hostlist=/bundle/engines/custom/lists/list-general.txt --hostlist=/bundle/engines/custom/lists/list-general.txt";
 
         assert_eq!(expand_strategy_args(args, &engine), expanded);
 
@@ -2513,6 +2831,216 @@ Inter-|   Receive                                                |  Transmit
     #[test]
     fn check_timeout_is_five_seconds() {
         assert_eq!(CHECK_TIMEOUT_SECS, 5);
+    }
+
+    #[test]
+    fn parse_nfqws2_opt_reads_quoted_multiline_values() {
+        let text = "X=1\nNFQWS2_OPT=\"\n--filter-tcp=80 --new\n--filter-tcp=443\n\"\nMODE=1\n";
+        assert_eq!(
+            parse_nfqws2_opt(text).unwrap(),
+            "\n--filter-tcp=80 --new\n--filter-tcp=443\n"
+        );
+        assert_eq!(parse_nfqws2_opt("NFQWS2_OPT='a b'").unwrap(), "a b");
+        assert_eq!(
+            parse_nfqws2_opt("NFQWS2_OPT=plain text\n").unwrap(),
+            "plain text"
+        );
+        assert!(parse_nfqws2_opt("nothing here").is_none());
+    }
+
+    #[test]
+    fn active_strategy_matches_preset_or_reports_custom() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-active-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let config = root.join("config");
+        let engine =
+            Engine::from_manifest("id = t\nservice = t\nprocess = t\nbinary = bin/t\n", &root)
+                .unwrap();
+        let strategies = vec![Strategy {
+            id: "default".into(),
+            name: "Default".into(),
+            description: String::new(),
+            args: "--filter-tcp=80 --new --filter-tcp=443".into(),
+        }];
+
+        std::fs::write(
+            &config,
+            "NFQWS2_OPT=\"\n--filter-tcp=80 --new --filter-tcp=443\n\"\n",
+        )
+        .unwrap();
+        let active = read_active_strategy(&engine, &strategies).unwrap();
+        assert_eq!(active.matched.as_deref(), Some("default"));
+        assert_eq!(active.name, "Default");
+        assert_eq!(active.profiles, 2);
+        assert_eq!(active.label(), "Default");
+
+        std::fs::write(&config, "NFQWS2_OPT=\"\n--filter-tcp=8080\n\"\n").unwrap();
+        let custom = read_active_strategy(&engine, &strategies).unwrap();
+        assert_eq!(custom.matched, None);
+        assert_eq!(custom.label(), "custom · 1 profiles");
+
+        std::fs::remove_file(&config).unwrap();
+        assert!(read_active_strategy(&engine, &strategies).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_sandbox_output_reads_probes_and_failures() {
+        let text = "probe\tid\tDiscordMain\tHTTP\tOK\n\
+            probe\tid\tDiscordMain\tTLS1.2\tSSL\n\
+            probe\tid\tDiscordMain\tTLS1.3\tUNSUP\n\
+            failed\tbad\tunrecognized option\n\
+            garbage\n";
+        let lines = parse_sandbox_output(text);
+
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            lines[0],
+            SandboxLine::Probe(SandboxProbe {
+                strategy_id: "id".into(),
+                target: "DiscordMain".into(),
+                protocol: CheckProtocol::Http11,
+                status: CheckStatus::Ok,
+            })
+        );
+        assert_eq!(
+            lines[1],
+            SandboxLine::Probe(SandboxProbe {
+                strategy_id: "id".into(),
+                target: "DiscordMain".into(),
+                protocol: CheckProtocol::Tls12,
+                status: CheckStatus::Ssl,
+            })
+        );
+        assert_eq!(
+            lines[3],
+            SandboxLine::StrategyFailed {
+                strategy_id: "bad".into(),
+                message: "unrecognized option".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn prepare_sandbox_copies_engine_and_writes_inputs() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-sandbox-test-{}", std::process::id()));
+        let work = root.join("work");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("lua")).unwrap();
+        std::fs::create_dir_all(root.join("lists")).unwrap();
+        std::fs::write(root.join("bin/tool"), "#!/bin/sh\n").unwrap();
+        std::fs::write(root.join("lua/x.lua"), "-- lua\n").unwrap();
+        std::fs::write(root.join("lists/a.txt"), "example.com\n").unwrap();
+        std::fs::set_permissions(
+            root.join("bin/tool"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        let engine = Engine::from_manifest(
+            "id = t\nservice = t\nprocess = t\nbinary = bin/tool\n",
+            &root,
+        )
+        .unwrap();
+        let targets = vec![
+            CheckTarget {
+                name: "Site".into(),
+                url: Some("https://example.com".into()),
+                ping: Some("example.com".into()),
+            },
+            CheckTarget {
+                name: "Ping only".into(),
+                url: None,
+                ping: Some("1.1.1.1".into()),
+            },
+        ];
+        let strategies = vec![
+            Strategy {
+                id: "ok".into(),
+                name: "OK".into(),
+                description: String::new(),
+                args: "--lua-init=@<LUA>/x.lua --hostlist=<LISTS>/a.txt --name=\"Domain Quic\""
+                    .into(),
+            },
+            Strategy {
+                id: "../evil".into(),
+                name: "Evil".into(),
+                description: String::new(),
+                args: "--new".into(),
+            },
+        ];
+
+        std::fs::create_dir_all(&work).unwrap();
+        let inputs = prepare_sandbox(&engine, &strategies, &targets, &work).unwrap();
+
+        assert_eq!(inputs.strategy_ids, vec!["ok"]);
+        assert!(inputs.engine.binary.ends_with("engine/bin/tool"));
+        assert!(inputs.engine.binary.exists());
+        let mode = std::fs::metadata(&inputs.engine.binary)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o111, 0);
+
+        let targets_text = std::fs::read_to_string(work.join("targets.tsv")).unwrap();
+        assert_eq!(targets_text, "Site\thttps://example.com\n");
+        assert_eq!(
+            std::fs::read_to_string(work.join("order.txt")).unwrap(),
+            "ok\n"
+        );
+        let args = std::fs::read_to_string(work.join("ok.args")).unwrap();
+        assert!(args.contains("engine/lua/x.lua"));
+        assert!(args.contains("engine/lists/a.txt"));
+        assert!(args.lines().any(|line| line == "--name=Domain Quic"));
+        assert!(!work.join("../evil.args").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_sandbox_rejects_missing_pieces() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-sandbox-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let engine =
+            Engine::from_manifest("id = t\nservice = t\nprocess = t\nbinary = bin/t\n", &root)
+                .unwrap();
+        let target = CheckTarget {
+            name: "Site".into(),
+            url: Some("https://example.com".into()),
+            ping: None,
+        };
+        let strategy = strategy("ok");
+
+        assert_eq!(
+            prepare_sandbox(
+                &engine,
+                std::slice::from_ref(&strategy),
+                &[target],
+                &root.join("w")
+            )
+            .unwrap_err(),
+            "isolated checks need the bundled engine layout (bin/)"
+        );
+
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let ping_only = CheckTarget {
+            name: "Ping".into(),
+            url: None,
+            ping: Some("1.1.1.1".into()),
+        };
+        assert_eq!(
+            prepare_sandbox(&engine, &[strategy], &[ping_only], &root.join("w2")).unwrap_err(),
+            "no URL targets to check"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
