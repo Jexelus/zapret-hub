@@ -1,0 +1,7 @@
+[package]
+name = "zapret-hub-core"
+version = "0.1.0"
+edition = "2024"
+description = "GPUI-free status logic for zapret-hub"
+
+[dependencies]
