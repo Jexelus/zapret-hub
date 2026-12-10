@@ -11,6 +11,7 @@ engines/
   zapret2/
     engine.conf    manifest read by the app
     bin/nfqws2     Linux x86_64 engine binary
+    strategies/    bundled strategy presets (*.strategy)
     LICENSE        upstream MIT license
     SOURCE.md      upstream version, artifact and SHA256
 ```
@@ -32,6 +33,35 @@ with `#` are ignored; values may be wrapped in single or double quotes.
 
 Relative `binary` and `config` paths resolve against the engine directory.
 Unknown keys are ignored so newer manifests still load.
+
+## Strategy format
+
+Strategy presets live in `engines/<id>/strategies/*.strategy`. Each file is a
+line-based `key = value` manifest; blank lines and lines starting with `#` are
+ignored, and values may be wrapped in single or double quotes.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `args` | yes | Raw `nfqws2` option string, including `--new` profile separators |
+| `id` | no | Stable id, defaults to the file stem |
+| `name` | no | UI name, defaults to the id |
+| `description` | no | One-line explanation |
+
+`args` may contain `=` (for example `--filter-tcp=443`); only the first `=` on a
+line separates the key from the value. Files are loaded sorted by file name, and
+the first preset wins when two files declare the same id. A missing
+`strategies/` directory simply yields an empty list.
+
+The bundled presets mirror the upstream `config.default` profile set:
+
+- `default.strategy` — HTTP, TLS and QUIC desynchronization;
+- `tls-only.strategy` — the TLS profile only;
+- `http-only.strategy` — the HTTP profile only.
+
+The app also loads strategy sets from git. A repository may keep `*.strategy`
+files at its root or in a `strategies/` subdirectory; the subdirectory wins when
+it exists. Remote presets override bundled presets with the same id, and the
+rest of the bundled set stays available.
 
 ## Discovery
 
@@ -60,6 +90,7 @@ matching upstream artifact for another architecture.
 
 ## Current scope
 
-Only the engine binary is bundled. zapret2 configs, Lua strategies and the
-systemd unit still come from a normal zapret2 installation (by default
-`/opt/zapret2`). Starting, stopping and switching strategies are future work.
+Only the engine binary, its manifest and the strategy presets are bundled.
+zapret2 configs and the systemd unit still come from a normal zapret2
+installation (by default `/opt/zapret2`). Applying a strategy to the running
+engine is future work.

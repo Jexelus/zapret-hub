@@ -4,13 +4,23 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::{
     ActiveTheme, Selectable, Theme, ThemeMode,
     button::{Button, ButtonGroup, ButtonVariants},
+    input::{Input, InputEvent, InputState},
     label::Label,
+    scroll::ScrollableElement,
 };
 use gpui_kit::*;
 use zapret_hub_core::{
-    Engine, REFRESH_INTERVAL, TRAFFIC_HISTORY_LEN, Tab, ThemePreference, TrafficPoint,
-    TrafficTelemetry, ZapretStatus, format_rate, read_traffic_counters, short_version,
+    Engine, REFRESH_INTERVAL, ServiceAction, Strategy, SystemCommands, TRAFFIC_HISTORY_LEN, Tab,
+    ThemePreference, TrafficPoint, TrafficTelemetry, ZapretStatus, control_service,
+    fetch_strategy_repo, format_rate, load_strategies, merge_strategies, read_traffic_counters,
+    short_version, strategy_cache_root, strategy_repo_dir, strategy_repo_search_dir,
 };
+
+/// A one-line success or failure message shown under a control group.
+struct Notice {
+    ok: bool,
+    text: String,
+}
 
 struct ZapretHub {
     status: ZapretStatus,
@@ -18,6 +28,15 @@ struct ZapretHub {
     engine: Engine,
     active_tab: Tab,
     theme: ThemePreference,
+    strategies: Vec<Strategy>,
+    bundled_strategies: Vec<Strategy>,
+    selected_strategy: Option<String>,
+    repo_url: Entity<InputState>,
+    service_busy: bool,
+    service_notice: Option<Notice>,
+    strategy_busy: bool,
+    strategy_notice: Option<Notice>,
+    _repo_events: Subscription,
     _appearance: Subscription,
     _ticker: Task<()>,
 }
@@ -52,7 +71,18 @@ impl ZapretHub {
         }
 
         let engine = Engine::discover();
+        let bundled_strategies = load_strategies(&engine.strategy_dir());
+        let strategies = bundled_strategies.clone();
         let probe_engine = engine.clone();
+
+        let repo_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://github.com/user/zapret-strategies.git")
+        });
+        let repo_events = cx.subscribe(&repo_url, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.load_strategies_from_repo(cx);
+            }
+        });
 
         // Counters at startup are the baseline for the first throughput sample.
         let mut previous = read_traffic_counters().map(|counters| (counters, Instant::now()));
@@ -104,6 +134,15 @@ impl ZapretHub {
             engine,
             active_tab: Tab::default(),
             theme,
+            strategies,
+            bundled_strategies,
+            selected_strategy: None,
+            repo_url,
+            service_busy: false,
+            service_notice: None,
+            strategy_busy: false,
+            strategy_notice: None,
+            _repo_events: repo_events,
             _appearance: appearance,
             _ticker: ticker,
         }
@@ -122,6 +161,97 @@ impl ZapretHub {
     ) {
         self.theme = preference;
         Theme::change(theme_mode(preference, window), Some(window), cx);
+        cx.notify();
+    }
+
+    /// Runs `systemctl <action>` on the engine unit without blocking the UI.
+    fn run_service_action(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
+        if self.service_busy {
+            return;
+        }
+        self.service_busy = true;
+        self.service_notice = Some(Notice {
+            ok: true,
+            text: format!("{} {}…", action.label(), self.engine.service),
+        });
+        cx.notify();
+
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move { control_service(&SystemCommands, &engine, action) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.service_busy = false;
+                view.service_notice = Some(Notice {
+                    ok: outcome.success,
+                    text: outcome.summary(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Clones or updates a strategy repository and merges its presets in.
+    fn load_strategies_from_repo(&mut self, cx: &mut Context<Self>) {
+        if self.strategy_busy {
+            return;
+        }
+
+        let url = self.repo_url.read(cx).value().to_string();
+        if url.trim().is_empty() {
+            self.strategy_notice = Some(Notice {
+                ok: false,
+                text: "Enter a git repository URL".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+
+        self.strategy_busy = true;
+        self.strategy_notice = Some(Notice {
+            ok: true,
+            text: "Fetching strategies…".to_string(),
+        });
+        cx.notify();
+
+        let dest = strategy_repo_dir(&strategy_cache_root(), &url);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let checkout = fetch_strategy_repo(&SystemCommands, &url, &dest)?;
+                    Ok::<_, String>(load_strategies(&strategy_repo_search_dir(&checkout)))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.strategy_busy = false;
+                match result {
+                    Ok(remote) => {
+                        let count = remote.len();
+                        view.strategies = merge_strategies(remote, view.bundled_strategies.clone());
+                        view.strategy_notice = Some(Notice {
+                            ok: true,
+                            text: format!("Loaded {count} strategies from the repository"),
+                        });
+                    }
+                    Err(err) => {
+                        view.strategy_notice = Some(Notice {
+                            ok: false,
+                            text: err,
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn select_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.selected_strategy = Some(id.to_string());
         cx.notify();
     }
 
@@ -243,6 +373,8 @@ impl ZapretHub {
 
         div()
             .v_flex()
+            .w_full()
+            .flex_shrink_0()
             .gap_4()
             .p_5()
             .rounded_xl()
@@ -352,15 +484,232 @@ impl ZapretHub {
             .into_any_element()
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Engine settings: traffic, systemd controls and strategy presets, with
+    /// the loaded engine card pinned to the bottom.
+    fn render_engine(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .v_flex()
             .flex_1()
             .min_h_0()
-            .justify_between()
             .gap_4()
-            .child(self.render_traffic(cx))
+            .child(
+                div().flex_1().min_h_0().overflow_hidden().child(
+                    div()
+                        .v_flex()
+                        .size_full()
+                        .gap_4()
+                        .child(self.render_traffic(cx))
+                        .child(self.render_service_card(cx))
+                        .child(self.render_strategies_card(cx))
+                        .overflow_y_scrollbar(),
+                ),
+            )
             .child(self.render_version_card(cx))
+            .into_any_element()
+    }
+
+    /// Turns the engine's systemd unit on, off or around.
+    fn render_service_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap_3()
+                            .child(self.dot(cx))
+                            .child(
+                                Label::new(format!("{} service", self.engine.name))
+                                    .text_sm()
+                                    .font_medium(),
+                            )
+                            .child(
+                                Label::new(self.status.pid_label(&self.engine.process))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .children(ServiceAction::ALL.into_iter().map(|action| {
+                                let button = Button::new(action.id())
+                                    .label(action.label())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_service_action(action, cx)
+                                    }));
+                                match action {
+                                    ServiceAction::Start => button.primary(),
+                                    ServiceAction::Stop => button.danger(),
+                                    ServiceAction::Restart => button.secondary(),
+                                }
+                            })),
+                    ),
+            )
+            .children(self.service_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().danger
+                    })
+            }))
+            .into_any_element()
+    }
+
+    /// Bundled strategy presets plus a git repository loader.
+    fn render_strategies_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mono = self.mono(cx);
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let count = self.strategies.len();
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(Label::new("Strategies").text_sm().font_medium())
+                    .child(
+                        Label::new(format!("{count} available"))
+                            .text_xs()
+                            .text_color(muted),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new("Load a set from a git repository")
+                            .text_xs()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.repo_url)))
+                            .child(
+                                Button::new("strategy-fetch")
+                                    .label("Load")
+                                    .secondary()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.load_strategies_from_repo(cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .children(self.strategy_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .children(self.strategies.iter().map(|strategy| {
+                        let selected =
+                            self.selected_strategy.as_deref() == Some(strategy.id.as_str());
+                        let id = strategy.id.clone();
+                        let button = Button::new(format!("strategy-{}", strategy.id))
+                            .ghost()
+                            .selected(selected)
+                            .w_full()
+                            .h(px(52.))
+                            .px_3()
+                            .child(
+                                div()
+                                    .v_flex()
+                                    .w_full()
+                                    .items_start()
+                                    .gap_1()
+                                    .child(Label::new(strategy.name.clone()).text_sm())
+                                    .child(
+                                        Label::new(strategy.args_preview(140))
+                                            .text_xs()
+                                            .font_family(mono.clone())
+                                            .text_color(muted)
+                                            .whitespace_nowrap()
+                                            .text_ellipsis(),
+                                    ),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.select_strategy(&id, cx)),
+                            );
+                        if selected {
+                            button.bg(cx.theme().primary.opacity(0.12))
+                        } else {
+                            button
+                        }
+                    })),
+            )
+            .child(
+                div().v_flex().children(
+                    self.selected_strategy
+                        .as_ref()
+                        .and_then(|id| self.strategies.iter().find(|strategy| &strategy.id == id))
+                        .map(|strategy| {
+                            div()
+                                .v_flex()
+                                .gap_1()
+                                .p_3()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(border)
+                                .bg(cx.theme().background)
+                                .child(
+                                    Label::new(strategy.name.clone())
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(muted),
+                                )
+                                .child(
+                                    Label::new(strategy.args.clone())
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(cx.theme().foreground),
+                                )
+                                .into_any_element()
+                        }),
+                ),
+            )
             .into_any_element()
     }
 
@@ -455,6 +804,7 @@ impl ZapretHub {
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .v_flex()
+            .h_full()
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -472,7 +822,7 @@ impl ZapretHub {
                     ),
             )
             .child(match self.active_tab {
-                Tab::Status => self.render_status(cx),
+                Tab::Engine => self.render_engine(cx),
                 Tab::Settings => self.render_settings(cx),
             })
             .into_any_element()
