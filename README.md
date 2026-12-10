@@ -7,10 +7,18 @@ Current state: **status window only**.
 
 ## What it shows
 
-- whether the `zapret2` systemd unit is active;
-- the `nfqws2` PID and version;
-- the active config path (`/opt/zapret2/config`);
-- auto-refresh every 2 s, plus a manual **Refresh** button.
+- a live **kernel traffic** chart: total throughput for all non-loopback
+  interfaces, sampled from `/proc/net/dev` every 2 s and covering the last
+  3 minutes, with current Down/Up rates below it;
+- whether the `zapret2` systemd unit is active, plus the `nfqws2` PID;
+- a separate full-width card at the bottom of **Status** with the loaded
+  version, the active config path (`/opt/zapret2/config`) and the last check
+  time. It is kept separate so strategy selection can be added there later;
+- auto-refresh every 2 s;
+- a left sidebar with **Status** and **Settings** tabs, dashboard-style;
+- the **Settings** tab offers `System`, `Light` and `Dark` themes. The app starts
+  in **System** mode, following the desktop's light/dark appearance (including
+  appearance changes reported while it is running).
 
 ## Run
 
@@ -38,16 +46,19 @@ cargo test -p zapret-hub-core
 ```
 
 Command execution is abstracted behind the `CommandRunner` trait, so tests use
-canned stdout and never call real `systemctl`/`pgrep`/`nfqws2`.
+canned stdout and never call real `systemctl`/`pgrep`/`nfqws2`. Traffic tests
+parse canned `/proc/net/dev` text and never read the live interface counters.
 
 `cargo test --workspace` additionally builds and tests the GUI crate (compiles
 GPUI, so it is slow).
 
 ## Layout
 
-- `src/main.rs` — the GPUI window, rendering, and the auto-refresh task.
-- `crates/core/` (`zapret-hub-core`) — GPUI-free status probe, parsers, labels,
-  and their unit tests.
+- `src/main.rs` — the GPUI window, the sidebar/tab layout, the settings page,
+  and the auto-refresh task.
+- `crates/core/` (`zapret-hub-core`) — GPUI-free status probe, traffic
+  telemetry, parsers, labels, the `Tab` and `ThemePreference` logic, and their
+  unit tests.
 - Status probe runs `systemctl is-active zapret2`, `pgrep -x nfqws2` and
   `nfqws2 --version` on a background worker, then updates the view on the
   foreground task.
