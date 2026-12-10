@@ -17,10 +17,16 @@ engines/
     lua/                 Lua helpers loaded by the presets
     check/targets.txt    default endpoints for target checks
     check/run-strategy.sh isolated strategy check runner
+    check/apply-strategy.sh installs a checked strategy and restarts the unit
     LICENSE              upstream MIT license
     LICENSE-flowseal.txt Flowseal MIT license
     SOURCE.md            upstream version, artifact and SHA256
     SOURCE-flowseal.md   Flowseal commit, copied files and adaptations
+  tg-ws-proxy/
+    proxy/               vendored Flowseal MTProto WebSocket proxy
+    requirements.txt     Python dependencies installed by the app
+    LICENSE              upstream MIT license
+    SOURCE.md            upstream commit and copied files
 ```
 
 ## Manifest format
@@ -96,6 +102,23 @@ files at its root or in a `strategies/` subdirectory; the subdirectory wins when
 it exists. Remote presets override bundled presets with the same id, and the
 rest of the bundled set stays available.
 
+After a single-strategy check the app shows every probe in a modal. **Switch to
+strategy** runs `check/apply-strategy.sh`, which:
+
+- copies the runtime to `<config dir>/zapret-hub` and the fake-packet blobs into
+  the directory zapret2 launches (`$ZAPRET_BASE/nfq2`) and the canonical symlink
+  target, because `nfqws2` derives `EXEDIR` from its launch path;
+- expands the preset arguments against that install directory and validates them
+  with `nfqws2 --dry-run --qnum=...`;
+- backs up the config, replaces the multiline `NFQWS2_OPT` assignment, checks the
+  generated file with `sh -n` and restarts the systemd unit;
+- polls the unit after the restart (zapret2's init script always exits 0) and
+  restores the backup and restarts the old configuration if the unit or the
+  engine process does not stay up.
+
+`ZAPRET_HUB_SKIP_RESTART=1` makes the script only rewrite the config, which is
+useful for testing.
+
 ## Check targets
 
 `engines/<id>/check/targets.txt` is read when the user runs a target check. The
@@ -118,6 +141,16 @@ The **Hosts** tab reads and writes every `*.txt` file in `engines/<id>/lists/`
 (or `engines/<id>/ipset/` for a system install) through the same engine layout.
 Edits are written back to the file with a temporary-sibling rename so a crash
 cannot leave a half-written list behind.
+
+## Telegram proxy bundle
+
+`engines/tg-ws-proxy/` holds the [Flowseal
+tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) package (MIT): the `proxy/`
+Python modules, its `requirements.txt`, the license and the upstream commit in
+`SOURCE.md`. The app looks for it next to the engine bundle (override with
+`ZAPRET_HUB_TG_PROXY_DIR`) and runs it as a subprocess from the **Telegram**
+tab. `Install dependencies` creates a virtual environment under
+`$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv`; the bundle itself is not modified.
 
 ## Discovery
 
@@ -148,6 +181,6 @@ matching upstream artifact for another architecture.
 
 Only the engine binary, its manifest, the strategy presets and their supporting
 lists/Lua/blobs are bundled. zapret2 configs and the systemd unit still come
-from a normal zapret2 installation (by default `/opt/zapret2`). Applying a
-strategy to the running engine is future work; target checks currently probe
-the strategy that the service is already running.
+from a normal zapret2 installation (by default `/opt/zapret2`). A checked preset
+can be applied to the live service through `check/apply-strategy.sh`; the
+previous config is kept as a timestamped `.bak` file next to it.

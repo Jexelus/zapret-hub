@@ -8385,8 +8385,10 @@ dependencies = [
 name = "zapret-hub"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui-kit",
  "zapret-hub-core",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -8,5 +8,7 @@ members = ["crates/core"]
 resolver = "3"
 
 [dependencies]
+async-channel = "2.5"
 gpui-kit = "0.13.0"
 zapret-hub-core = { path = "crates/core" }
+zbus = "5.19"

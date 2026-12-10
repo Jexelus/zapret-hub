@@ -9,7 +9,9 @@
 //! substitute canned output instead of touching the real system.
 
 use std::collections::VecDeque;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -316,13 +318,21 @@ pub enum Tab {
     Strategies,
     /// Host and IP lists used by the engine.
     Hosts,
+    /// Telegram MTProto WebSocket proxy.
+    Telegram,
     /// Appearance and other preferences.
     Settings,
 }
 
 impl Tab {
     /// All tabs, in the order they appear in the sidebar.
-    pub const ALL: [Self; 4] = [Self::Engine, Self::Strategies, Self::Hosts, Self::Settings];
+    pub const ALL: [Self; 5] = [
+        Self::Engine,
+        Self::Strategies,
+        Self::Hosts,
+        Self::Telegram,
+        Self::Settings,
+    ];
 
     /// Stable identifier for element ids.
     pub fn id(self) -> &'static str {
@@ -330,6 +340,7 @@ impl Tab {
             Self::Engine => "tab-engine",
             Self::Strategies => "tab-strategies",
             Self::Hosts => "tab-hosts",
+            Self::Telegram => "tab-telegram",
             Self::Settings => "tab-settings",
         }
     }
@@ -340,6 +351,7 @@ impl Tab {
             Self::Engine => "Engine settings",
             Self::Strategies => "Strategies",
             Self::Hosts => "Hosts",
+            Self::Telegram => "Telegram",
             Self::Settings => "Settings",
         }
     }
@@ -350,6 +362,7 @@ impl Tab {
             Self::Engine => "Traffic, service control and the loaded engine",
             Self::Strategies => "Presets, target checks and remote strategy sources",
             Self::Hosts => "Host and IP lists used by the strategy presets",
+            Self::Telegram => "MTProto WebSocket proxy for Telegram Desktop",
             Self::Settings => "Appearance and application preferences",
         }
     }
@@ -525,6 +538,35 @@ pub fn control_service<R: CommandRunner>(
     action: ServiceAction,
 ) -> ServiceOutcome {
     let result = runner.run("systemctl", &[action.verb(), engine.service.as_str()]);
+    ServiceOutcome {
+        action,
+        service: engine.service.clone(),
+        success: result.success,
+        message: if result.success {
+            String::new()
+        } else {
+            explain_failure(&result.stderr)
+        },
+    }
+}
+
+/// Runs a service action with root privileges.
+///
+/// Tries passwordless `sudo -n` first and falls back to `pkexec`, so the tray
+/// and the UI do not leave a blocking polkit prompt in the background.
+pub fn control_service_privileged<R: CommandRunner>(
+    runner: &R,
+    engine: &Engine,
+    action: ServiceAction,
+) -> ServiceOutcome {
+    let verb = action.verb();
+    let service = engine.service.as_str();
+    let sudo = runner.run("sudo", &["-n", "systemctl", verb, service]);
+    let result = if sudo.success {
+        sudo
+    } else {
+        runner.run("pkexec", &["systemctl", verb, service])
+    };
     ServiceOutcome {
         action,
         service: engine.service.clone(),
@@ -983,9 +1025,11 @@ pub fn read_active_strategy(engine: &Engine, strategies: &[Strategy]) -> Option<
     }
 
     let profiles = normalized.matches("--new").count() + 1;
+    let installed = engine_at_root(engine, &strategy_install_root(engine));
     for strategy in strategies {
         if normalized == normalize_args(&strategy.args)
             || normalized == normalize_args(&strategy.expand_args(engine))
+            || normalized == normalize_args(&strategy.expand_args(&installed))
         {
             return Some(ActiveStrategy {
                 name: strategy.name.clone(),
@@ -1078,6 +1122,55 @@ pub fn parse_sandbox_output(text: &str) -> Vec<SandboxLine> {
     lines
 }
 
+/// Successful result of `check/apply-strategy.sh`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyOutcome {
+    /// Strategy that was installed.
+    pub strategy_id: String,
+    /// Backup of the previous config, if the script created one.
+    pub backup: PathBuf,
+}
+
+/// Parses the tab-separated output of `check/apply-strategy.sh`.
+///
+/// The script prints `applied<TAB><id><TAB><backup>` on success and
+/// `error<TAB><message>` on failure. Lines that are not result lines (for
+/// example engine logs) are ignored.
+pub fn parse_apply_output(text: &str) -> Result<ApplyOutcome, String> {
+    let mut error = None;
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        match fields.next() {
+            Some("applied") => {
+                let strategy_id = fields.next().unwrap_or("").to_string();
+                if strategy_id.is_empty() {
+                    error.get_or_insert_with(|| {
+                        "apply output is missing the strategy id".to_string()
+                    });
+                    continue;
+                }
+                let backup = fields.next().unwrap_or("").to_string();
+                return Ok(ApplyOutcome {
+                    strategy_id,
+                    backup: PathBuf::from(backup),
+                });
+            }
+            Some("error") => {
+                let message = fields.collect::<Vec<_>>().join("\t");
+                error.get_or_insert_with(|| {
+                    if message.is_empty() {
+                        "apply failed".to_string()
+                    } else {
+                        message
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+    Err(error.unwrap_or_else(|| "apply script produced no result".to_string()))
+}
+
 fn check_protocol_from_label(label: &str) -> Option<CheckProtocol> {
     CheckProtocol::ALL
         .into_iter()
@@ -1105,40 +1198,113 @@ pub struct SandboxInputs {
     pub strategy_ids: Vec<String>,
 }
 
+/// Returns a copy of `engine` whose paths are rooted at `root`.
+pub fn engine_at_root(engine: &Engine, root: &Path) -> Engine {
+    let mut copy = engine.clone();
+    copy.root = root.to_path_buf();
+    if let Some(name) = engine.binary.file_name() {
+        copy.binary = root.join("bin").join(name);
+    }
+    copy
+}
+
+/// Persistent directory for runtime assets used by an applied strategy.
+///
+/// It sits next to the zapret2 config, so the service user can read it.
+pub fn strategy_install_root(engine: &Engine) -> PathBuf {
+    engine
+        .config
+        .parent()
+        .unwrap_or_else(|| Path::new("/opt"))
+        .join("zapret-hub")
+}
+
+/// Directory of the binary the system service actually starts.
+///
+/// zapret2 starts `$ZAPRET_BASE/nfq2/nfqws2`. `nfqws2` reports its `EXEDIR`
+/// from the path it was launched with, so when that path is a symlink the
+/// blobs must live in the symlink's directory (`nfq2`), not next to the
+/// canonical target. Falls back to the bundled binary directory when the
+/// system layout is absent.
+pub fn system_binary_dir(engine: &Engine) -> PathBuf {
+    if let Some(base) = engine.config.parent() {
+        let dir = base.join("nfq2");
+        if dir.join("nfqws2").is_file() {
+            return dir;
+        }
+    }
+    engine
+        .binary
+        .parent()
+        .unwrap_or_else(|| Path::new("/opt"))
+        .to_path_buf()
+}
+
+/// Copies the engine runtime (`bin`, `lua`, `lists`) into `root`.
+///
+/// The copy is world-readable, so both the privilege-dropping sandbox `nfqws2`
+/// and the system service user can load the helpers and lists.
+pub fn copy_engine_runtime(engine: &Engine, root: &Path) -> Result<Engine, String> {
+    let bin_src = engine.root.join("bin");
+    if !bin_src.is_dir() {
+        return Err("isolated checks need the bundled engine layout (bin/)".to_string());
+    }
+    if engine.binary.file_name().is_none() {
+        return Err("engine binary path has no file name".to_string());
+    }
+
+    std::fs::create_dir_all(root).map_err(|err| err.to_string())?;
+    let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
+
+    let copy = engine_at_root(engine, root);
+    copy_tree(&bin_src, &copy.root.join("bin"))?;
+    for part in ["lua", "lists"] {
+        let src = engine.root.join(part);
+        if src.is_dir() {
+            copy_tree(&src, &copy.root.join(part))?;
+        }
+    }
+    Ok(copy)
+}
+
+/// Writes one strategy's expanded arguments, one per line.
+pub fn write_strategy_args(dir: &Path, strategy: &Strategy, engine: &Engine) -> Result<(), String> {
+    if !safe_strategy_id(&strategy.id) {
+        return Err("unsafe strategy id".to_string());
+    }
+
+    let args = split_args(&strategy.expand_args(engine));
+    if args.is_empty() {
+        return Err("strategy has no arguments".to_string());
+    }
+    if args
+        .iter()
+        .any(|arg| arg.chars().any(|ch| ch == '\n' || ch == '\t'))
+    {
+        return Err("strategy argument contains a newline or tab".to_string());
+    }
+
+    let mut body = String::new();
+    for arg in &args {
+        body.push_str(arg);
+        body.push('\n');
+    }
+    std::fs::write(dir.join(format!("{}.args", strategy.id)), body).map_err(|err| err.to_string())
+}
+
 /// Copies the engine runtime and writes the sandbox input files.
 ///
-/// The engine copy is world-readable so the privilege-dropping `nfqws2` can
-/// load its Lua helpers, blobs and lists. Strategy arguments are written one
-/// per line, which the script reads into its argv without shell evaluation.
+/// Strategy arguments are written one per line, which the script reads into its
+/// argv without shell evaluation.
 pub fn prepare_sandbox(
     engine: &Engine,
     strategies: &[Strategy],
     targets: &[CheckTarget],
     dir: &Path,
 ) -> Result<SandboxInputs, String> {
-    let bin_src = engine.root.join("bin");
-    if !bin_src.is_dir() {
-        return Err("isolated checks need the bundled engine layout (bin/)".to_string());
-    }
-
     std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
-
-    let mut sandbox = engine.clone();
-    sandbox.root = dir.join("engine");
-    let binary_name = engine
-        .binary
-        .file_name()
-        .ok_or_else(|| "engine binary path has no file name".to_string())?;
-    sandbox.binary = sandbox.root.join("bin").join(binary_name);
-
-    copy_tree(&bin_src, &sandbox.root.join("bin"))?;
-    for part in ["lua", "lists"] {
-        let src = engine.root.join(part);
-        if src.is_dir() {
-            copy_tree(&src, &sandbox.root.join(part))?;
-        }
-    }
+    let sandbox = copy_engine_runtime(engine, &dir.join("engine"))?;
 
     let mut targets_text = String::new();
     for target in targets {
@@ -1162,25 +1328,9 @@ pub fn prepare_sandbox(
     let mut order = String::new();
     let mut ids = Vec::new();
     for strategy in strategies {
-        if !safe_strategy_id(&strategy.id) {
+        if write_strategy_args(dir, strategy, &sandbox).is_err() {
             continue;
         }
-        let args = split_args(&strategy.expand_args(&sandbox));
-        if args.is_empty()
-            || args
-                .iter()
-                .any(|arg| arg.chars().any(|ch| ch == '\n' || ch == '\t'))
-        {
-            continue;
-        }
-
-        let mut body = String::new();
-        for arg in &args {
-            body.push_str(arg);
-            body.push('\n');
-        }
-        std::fs::write(dir.join(format!("{}.args", strategy.id)), body)
-            .map_err(|err| err.to_string())?;
         order.push_str(&strategy.id);
         order.push('\n');
         ids.push(strategy.id.clone());
@@ -1304,6 +1454,34 @@ pub fn write_host_list(path: &Path, content: &str) -> Result<(), String> {
         return Err(err.to_string());
     }
     Ok(())
+}
+
+/// Copies a bundle host list into the installed strategy runtime.
+///
+/// Strategies are applied as a snapshot of the bundle, and the running engine
+/// reads `<config dir>/zapret-hub/lists`. Mirroring keeps that snapshot in
+/// sync when a list is edited; restarting the service is still required for
+/// `nfqws2` to reload it. Returns `None` when no installed runtime exists or
+/// the file does not belong to [`host_list_dir`].
+pub fn mirror_host_list(
+    engine: &Engine,
+    source: &Path,
+    content: &str,
+) -> Result<Option<PathBuf>, String> {
+    let Some(name) = source.file_name() else {
+        return Ok(None);
+    };
+    let bundle_dir = host_list_dir(engine);
+    if source.parent() != Some(bundle_dir.as_path()) {
+        return Ok(None);
+    }
+    let lists = strategy_install_root(engine).join("lists");
+    if !lists.is_dir() {
+        return Ok(None);
+    }
+    let target = lists.join(name);
+    write_host_list(&target, content)?;
+    Ok(Some(target))
 }
 
 /// Loads every `*.strategy` file in `dir`, sorted by file name.
@@ -1802,6 +1980,731 @@ impl TrafficTelemetry {
     }
 }
 
+/// Persisted preferences that survive restarts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSettings {
+    /// Minimize the window to the system tray instead of quitting on close.
+    pub close_to_tray: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+        }
+    }
+}
+
+impl AppSettings {
+    /// Parses the `key = value` settings file, falling back to defaults.
+    pub fn parse(text: &str) -> Self {
+        let mut settings = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if key.trim() == "close_to_tray" {
+                settings.close_to_tray = matches!(value.trim(), "1" | "true" | "yes" | "on");
+            }
+        }
+        settings
+    }
+
+    /// Serializes the settings file.
+    pub fn render(&self) -> String {
+        format!("close_to_tray = {}\n", self.close_to_tray)
+    }
+}
+
+/// Default settings file path: `$XDG_CONFIG_HOME/zapret-hub/settings`.
+pub fn settings_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("settings"))
+}
+
+/// Configuration file for the Telegram MTProto proxy.
+pub fn tg_proxy_config_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("tg-proxy.conf"))
+}
+
+fn config_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("zapret-hub"))
+}
+
+/// Reads settings, returning defaults when the file is missing or unreadable.
+pub fn read_settings(path: &Path) -> AppSettings {
+    std::fs::read_to_string(path)
+        .map(|text| AppSettings::parse(&text))
+        .unwrap_or_default()
+}
+
+/// Writes settings atomically.
+pub fn write_settings(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, settings.render()).map_err(|err| err.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|err| err.to_string())
+}
+
+/// Result of trying to become the single running instance.
+pub enum InstanceAcquire {
+    /// This process owns the socket and may run.
+    Primary(InstanceListener),
+    /// Another instance is already running and was asked to show its window.
+    Secondary,
+}
+
+/// A per-user Unix socket that enforces a single running instance.
+pub struct InstanceListener {
+    path: PathBuf,
+    listener: UnixListener,
+}
+
+impl InstanceListener {
+    /// Binds the default runtime socket, or wakes the running instance.
+    pub fn acquire_default() -> Result<InstanceAcquire, String> {
+        let path = instance_path().ok_or_else(|| "no runtime directory".to_string())?;
+        Self::acquire(&path)
+    }
+
+    /// Binds `path`. A live instance is notified and reported as
+    /// [`InstanceAcquire::Secondary`]; a stale socket is replaced.
+    pub fn acquire(path: &Path) -> Result<InstanceAcquire, String> {
+        match UnixListener::bind(path) {
+            Ok(listener) => Ok(InstanceAcquire::Primary(Self {
+                path: path.to_path_buf(),
+                listener,
+            })),
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                if notify_instance(path) {
+                    return Ok(InstanceAcquire::Secondary);
+                }
+                let _ = std::fs::remove_file(path);
+                match UnixListener::bind(path) {
+                    Ok(listener) => Ok(InstanceAcquire::Primary(Self {
+                        path: path.to_path_buf(),
+                        listener,
+                    })),
+                    Err(err) => Err(err.to_string()),
+                }
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    /// Blocks until another process connects, then returns `true`.
+    pub fn wait_for_show(&self) -> bool {
+        let Ok((mut stream, _)) = self.listener.accept() else {
+            return false;
+        };
+        let mut byte = [0u8; 1];
+        let _ = stream.read(&mut byte);
+        true
+    }
+}
+
+impl Drop for InstanceListener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Sends a wake-up byte to the running instance.
+pub fn notify_instance(path: &Path) -> bool {
+    UnixStream::connect(path)
+        .and_then(|mut stream| stream.write_all(b"show"))
+        .is_ok()
+}
+
+/// Per-user runtime socket path.
+pub fn instance_path() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".to_string());
+    Some(dir.join(format!("zapret-hub-{user}.sock")))
+}
+
+/// One strategy offered in the tray menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayStrategy {
+    /// Stable preset id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+}
+
+/// Snapshot the tray menu is built from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrayState {
+    /// Whether the systemd unit is active.
+    pub service_active: bool,
+    /// Matched preset id, or `None` for a custom configuration.
+    pub active_strategy: Option<String>,
+    /// Presets available for switching.
+    pub strategies: Vec<TrayStrategy>,
+    /// Bumped whenever a visible field changes.
+    pub revision: u32,
+}
+
+impl TrayState {
+    /// Applies a new snapshot, bumping the revision when it differs.
+    pub fn update(
+        &mut self,
+        service_active: bool,
+        active_strategy: Option<String>,
+        strategies: Vec<TrayStrategy>,
+    ) -> bool {
+        let changed = self.service_active != service_active
+            || self.active_strategy != active_strategy
+            || self.strategies != strategies;
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.service_active = service_active;
+        self.active_strategy = active_strategy;
+        self.strategies = strategies;
+        changed
+    }
+}
+
+/// Action triggered from the tray menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    /// Bring the main window back.
+    Open,
+    /// Start or stop the systemd unit.
+    ToggleService,
+    /// Restart the systemd unit.
+    RestartService,
+    /// Install a preset by id.
+    ApplyStrategy(String),
+    /// Exit the app.
+    Quit,
+}
+
+/// Visual kind of a tray menu entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayMenuKind {
+    /// Plain clickable entry.
+    Standard,
+    /// Horizontal rule.
+    Separator,
+    /// Entry with nested children.
+    Submenu,
+    /// Radio entry with a check state.
+    Radio {
+        /// Whether the entry is selected.
+        checked: bool,
+    },
+}
+
+/// One entry in the tray menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenuItem {
+    /// Stable id used by the DBusMenu protocol.
+    pub id: i32,
+    /// Visible label (empty for separators).
+    pub label: String,
+    /// Whether the entry can be clicked.
+    pub enabled: bool,
+    /// Visual kind.
+    pub kind: TrayMenuKind,
+    /// Action sent to the app when clicked.
+    pub action: Option<TrayAction>,
+    /// Nested entries.
+    pub children: Vec<TrayMenuItem>,
+}
+
+fn tray_item(
+    id: i32,
+    label: &str,
+    enabled: bool,
+    kind: TrayMenuKind,
+    action: Option<TrayAction>,
+) -> TrayMenuItem {
+    TrayMenuItem {
+        id,
+        label: label.to_string(),
+        enabled,
+        kind,
+        action,
+        children: Vec::new(),
+    }
+}
+
+fn tray_separator(id: i32) -> TrayMenuItem {
+    tray_item(id, "", false, TrayMenuKind::Separator, None)
+}
+
+/// Builds the tray menu with stable ids for the current state.
+pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
+    let mut strategies = Vec::with_capacity(state.strategies.len());
+    for (index, strategy) in state.strategies.iter().enumerate() {
+        let checked = state.active_strategy.as_deref() == Some(strategy.id.as_str());
+        strategies.push(tray_item(
+            100 + index as i32,
+            &strategy.name,
+            true,
+            TrayMenuKind::Radio { checked },
+            Some(TrayAction::ApplyStrategy(strategy.id.clone())),
+        ));
+    }
+    if strategies.is_empty() {
+        strategies.push(tray_item(
+            99,
+            "No presets",
+            false,
+            TrayMenuKind::Standard,
+            None,
+        ));
+    }
+
+    let mut strategies_menu = tray_item(20, "Strategies", true, TrayMenuKind::Submenu, None);
+    strategies_menu.children = strategies;
+
+    TrayMenuItem {
+        id: 0,
+        label: String::new(),
+        enabled: true,
+        kind: TrayMenuKind::Submenu,
+        action: None,
+        children: vec![
+            tray_item(
+                1,
+                "Open zapret-hub",
+                true,
+                TrayMenuKind::Standard,
+                Some(TrayAction::Open),
+            ),
+            tray_separator(2),
+            tray_item(
+                10,
+                if state.service_active {
+                    "zapret2: active"
+                } else {
+                    "zapret2: inactive"
+                },
+                false,
+                TrayMenuKind::Standard,
+                None,
+            ),
+            tray_item(
+                11,
+                if state.service_active {
+                    "Stop zapret2"
+                } else {
+                    "Start zapret2"
+                },
+                true,
+                TrayMenuKind::Standard,
+                Some(TrayAction::ToggleService),
+            ),
+            tray_item(
+                12,
+                "Restart zapret2",
+                true,
+                TrayMenuKind::Standard,
+                Some(TrayAction::RestartService),
+            ),
+            tray_separator(13),
+            strategies_menu,
+            tray_separator(900),
+            tray_item(
+                901,
+                "Quit zapret-hub",
+                true,
+                TrayMenuKind::Standard,
+                Some(TrayAction::Quit),
+            ),
+        ],
+    }
+}
+
+/// Finds a menu entry by id, including nested children.
+pub fn find_tray_item(root: &TrayMenuItem, id: i32) -> Option<&TrayMenuItem> {
+    if root.id == id {
+        return Some(root);
+    }
+    root.children
+        .iter()
+        .find_map(|child| find_tray_item(child, id))
+}
+
+/// Returns the action bound to a menu id, if any.
+pub fn tray_action_for(root: &TrayMenuItem, id: i32) -> Option<TrayAction> {
+    find_tray_item(root, id).and_then(|item| item.action.clone())
+}
+
+/// Size of the generated tray icon in pixels.
+pub const TRAY_ICON_SIZE: u32 = 24;
+
+/// Generates a 24x24 ARGB32 power-symbol icon.
+///
+/// The bytes are in network byte order (`A, R, G, B`), which is what the
+/// StatusNotifierItem `IconPixmap` property expects.
+pub fn tray_icon_argb() -> Vec<u8> {
+    let size = TRAY_ICON_SIZE;
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    let center = (size as f32 - 1.0) / 2.0;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 - center;
+            let dy = y as f32 - center;
+            let radius = (dx * dx + dy * dy).sqrt();
+            let ring = (8.5..=10.5).contains(&radius) && !(dx.abs() < 2.0 && dy < -2.0);
+            let stem = dx.abs() <= 1.3 && (-1.0..=5.5).contains(&dy);
+            let (a, r, g, b) = if ring || stem {
+                (255u8, 34u8, 197u8, 94u8)
+            } else if radius <= 11.0 {
+                (255u8, 15u8, 23u8, 42u8)
+            } else {
+                (0u8, 0u8, 0u8, 0u8)
+            };
+            let offset = ((y * size + x) * 4) as usize;
+            data[offset] = a;
+            data[offset + 1] = r;
+            data[offset + 2] = g;
+            data[offset + 3] = b;
+        }
+    }
+    data
+}
+
+/// Extracts the workspace name from `hyprctl -j activeworkspace` output.
+pub fn parse_hypr_workspace_name(json: &str) -> Option<String> {
+    const KEY: &str = "\"name\"";
+    let start = json.find(KEY)? + KEY.len();
+    let rest = json[start..].trim_start().strip_prefix(':')?;
+    let rest = rest.trim_start().strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// Configuration for the bundled Telegram MTProto WebSocket proxy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TgProxyConfig {
+    /// Listen host.
+    pub host: String,
+    /// Listen port.
+    pub port: u16,
+    /// MTProto proxy secret (32 hex characters).
+    pub secret: String,
+    /// Optional Fake TLS SNI domain (enables the `ee` link).
+    pub fake_tls_domain: String,
+}
+
+impl Default for TgProxyConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 1443,
+            secret: String::new(),
+            fake_tls_domain: String::new(),
+        }
+    }
+}
+
+impl TgProxyConfig {
+    /// Parses the `key = value` configuration file.
+    pub fn parse(text: &str) -> Self {
+        let mut config = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            match key.trim() {
+                "host" => config.host = value.to_string(),
+                "port" => {
+                    if let Ok(port) = value.parse() {
+                        config.port = port;
+                    }
+                }
+                "secret" => config.secret = value.to_string(),
+                "fake_tls_domain" => config.fake_tls_domain = value.to_string(),
+                _ => {}
+            }
+        }
+        config
+    }
+
+    /// Serializes the configuration file.
+    pub fn render(&self) -> String {
+        format!(
+            "host = {}\nport = {}\nsecret = {}\nfake_tls_domain = {}\n",
+            self.host, self.port, self.secret, self.fake_tls_domain
+        )
+    }
+
+    /// Checks the values that are easy to get wrong in the UI.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.host.trim().is_empty() {
+            return Err("host must not be empty".to_string());
+        }
+        if self.port == 0 {
+            return Err("port must be 1..65535".to_string());
+        }
+        if self.secret.len() != 32 || !self.secret.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err("secret must be 32 hex characters".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Reads the Telegram proxy configuration, fixing a missing or invalid secret.
+pub fn load_tg_proxy_config(path: &Path) -> TgProxyConfig {
+    let mut config = std::fs::read_to_string(path)
+        .map(|text| TgProxyConfig::parse(&text))
+        .unwrap_or_default();
+    let mut changed = false;
+    if config.validate().is_err() {
+        if config.host.trim().is_empty() {
+            config.host = "127.0.0.1".to_string();
+            changed = true;
+        }
+        if config.port == 0 {
+            config.port = 1443;
+            changed = true;
+        }
+        if config.secret.len() != 32 || !config.secret.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            config.secret = random_secret();
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = write_tg_proxy_config(path, &config);
+    }
+    config
+}
+
+/// Writes the Telegram proxy configuration atomically.
+pub fn write_tg_proxy_config(path: &Path, config: &TgProxyConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, config.render()).map_err(|err| err.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|err| err.to_string())
+}
+
+/// Generates a 32-character hex MTProto secret.
+pub fn random_secret() -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = [0u8; 16];
+    let mut filled = false;
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        filled = file.read_exact(&mut bytes).is_ok();
+    }
+    if !filled {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ u64::from(std::process::id());
+        let mut state = seed | 1;
+        for byte in &mut bytes {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as u8;
+        }
+    }
+    let mut secret = String::with_capacity(32);
+    for byte in bytes {
+        secret.push(HEX[(byte >> 4) as usize] as char);
+        secret.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    secret
+}
+
+/// Command-line arguments for `python -m proxy.tg_ws_proxy`.
+pub fn tg_proxy_args(config: &TgProxyConfig) -> Vec<String> {
+    let mut args = vec![
+        "-m".to_string(),
+        "proxy.tg_ws_proxy".to_string(),
+        "--host".to_string(),
+        config.host.clone(),
+        "--port".to_string(),
+        config.port.to_string(),
+        "--secret".to_string(),
+        config.secret.clone(),
+    ];
+    let domain = config.fake_tls_domain.trim();
+    if !domain.is_empty() {
+        args.push("--fake-tls-domain".to_string());
+        args.push(domain.to_string());
+    }
+    args
+}
+
+/// `tg://proxy` link that Telegram Desktop can import.
+pub fn tg_proxy_link(config: &TgProxyConfig) -> String {
+    let host = match config.host.trim() {
+        "" | "0.0.0.0" => "127.0.0.1",
+        host => host,
+    };
+    let domain = config.fake_tls_domain.trim();
+    let secret = if domain.is_empty() {
+        format!("dd{}", config.secret)
+    } else {
+        let domain_hex: String = domain
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("ee{}{}", config.secret, domain_hex)
+    };
+    format!(
+        "tg://proxy?server={host}&port={}&secret={secret}",
+        config.port
+    )
+}
+
+/// Directory of the vendored `tg-ws-proxy` package.
+pub fn tg_proxy_bundle(engine: &Engine) -> PathBuf {
+    if let Some(dir) = std::env::var_os("ZAPRET_HUB_TG_PROXY_DIR") {
+        return PathBuf::from(dir);
+    }
+    engine
+        .root
+        .parent()
+        .unwrap_or_else(|| Path::new("/opt"))
+        .join("tg-ws-proxy")
+}
+
+/// Persistent Python environment for the Telegram proxy.
+pub fn tg_proxy_venv() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+        })?;
+    Some(base.join("zapret-hub").join("tg-ws-proxy").join("venv"))
+}
+
+/// Python executable inside the proxy environment.
+pub fn tg_proxy_python(venv: &Path) -> PathBuf {
+    venv.join("bin").join("python")
+}
+
+/// Whether the vendored package and its Python environment are present.
+pub fn tg_proxy_ready(bundle: &Path, venv: &Path) -> bool {
+    bundle.join("proxy").join("tg_ws_proxy.py").is_file() && tg_proxy_python(venv).is_file()
+}
+
+/// Commands that create the environment and install the proxy requirements.
+pub fn tg_proxy_setup_commands(venv: &Path, bundle: &Path, use_uv: bool) -> Vec<Vec<String>> {
+    let requirements = bundle
+        .join("requirements.txt")
+        .to_string_lossy()
+        .into_owned();
+    let venv_path = venv.to_string_lossy().into_owned();
+    let python = tg_proxy_python(venv).to_string_lossy().into_owned();
+    if use_uv {
+        vec![
+            vec![
+                "uv".to_string(),
+                "venv".to_string(),
+                "--quiet".to_string(),
+                venv_path,
+            ],
+            vec![
+                "uv".to_string(),
+                "pip".to_string(),
+                "install".to_string(),
+                "--quiet".to_string(),
+                "--python".to_string(),
+                python,
+                "-r".to_string(),
+                requirements,
+            ],
+        ]
+    } else {
+        vec![
+            vec![
+                "python3".to_string(),
+                "-m".to_string(),
+                "venv".to_string(),
+                venv_path,
+            ],
+            vec![
+                python,
+                "-m".to_string(),
+                "pip".to_string(),
+                "install".to_string(),
+                "--quiet".to_string(),
+                "-r".to_string(),
+                requirements,
+            ],
+        ]
+    }
+}
+
+/// Bounded, thread-safe-friendly log buffer for the proxy output.
+#[derive(Clone, Debug)]
+pub struct LogBuffer {
+    lines: VecDeque<String>,
+    capacity: usize,
+}
+
+impl LogBuffer {
+    /// Creates a buffer that keeps at most `capacity` lines.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            lines: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    /// Appends one line, dropping the oldest when full.
+    pub fn push(&mut self, line: impl Into<String>) {
+        if self.lines.len() == self.capacity {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line.into());
+    }
+
+    /// Removes all lines.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+    }
+
+    /// Number of stored lines.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Whether no lines are stored.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// Stored lines in order.
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        self.lines.iter().map(String::as_str)
+    }
+
+    /// Joined contents for a monospace label.
+    pub fn joined(&self) -> String {
+        self.lines.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+
 /// Parses `nfqws2 --version`, keeping only the first line.
 pub fn parse_version(stdout: &str) -> String {
     stdout
@@ -2158,7 +3061,13 @@ Inter-|   Receive                                                |  Transmit
     fn tab_lists_all_sections_in_order() {
         assert_eq!(
             Tab::ALL,
-            [Tab::Engine, Tab::Strategies, Tab::Hosts, Tab::Settings]
+            [
+                Tab::Engine,
+                Tab::Strategies,
+                Tab::Hosts,
+                Tab::Telegram,
+                Tab::Settings
+            ]
         );
     }
 
@@ -2167,10 +3076,12 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(Tab::Engine.label(), "Engine settings");
         assert_eq!(Tab::Strategies.label(), "Strategies");
         assert_eq!(Tab::Hosts.label(), "Hosts");
+        assert_eq!(Tab::Telegram.label(), "Telegram");
         assert_eq!(Tab::Settings.label(), "Settings");
         assert_eq!(Tab::Engine.id(), "tab-engine");
         assert_eq!(Tab::Strategies.id(), "tab-strategies");
         assert_eq!(Tab::Hosts.id(), "tab-hosts");
+        assert_eq!(Tab::Telegram.id(), "tab-telegram");
         assert_eq!(Tab::Settings.id(), "tab-settings");
         assert_eq!(
             Tab::Engine.description(),
@@ -2183,6 +3094,10 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(
             Tab::Hosts.description(),
             "Host and IP lists used by the strategy presets"
+        );
+        assert_eq!(
+            Tab::Telegram.description(),
+            "MTProto WebSocket proxy for Telegram Desktop"
         );
         assert_eq!(
             Tab::Settings.description(),
@@ -2430,6 +3345,73 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(
             outcome.summary(),
             "Cannot stop zapret2: permission denied — authenticate with polkit"
+        );
+    }
+
+    #[test]
+    fn privileged_control_uses_sudo_then_pkexec() {
+        let runner = successful_runner();
+        let outcome = control_service_privileged(&runner, &Engine::default(), ServiceAction::Stop);
+        assert!(outcome.success);
+        assert_eq!(
+            runner.calls.borrow().as_slice(),
+            &[(
+                "sudo".to_string(),
+                vec![
+                    "-n".to_string(),
+                    "systemctl".to_string(),
+                    "stop".to_string(),
+                    "zapret2".to_string(),
+                ],
+            )]
+        );
+
+        struct SudoFallbackRunner {
+            calls: RefCell<Vec<(String, Vec<String>)>>,
+        }
+        impl CommandRunner for SudoFallbackRunner {
+            fn stdout(&self, _: &str, _: &[&str]) -> Option<String> {
+                Some(String::new())
+            }
+
+            fn run(&self, program: &str, args: &[&str]) -> CommandOutcome {
+                self.calls.borrow_mut().push((
+                    program.to_string(),
+                    args.iter().map(|arg| arg.to_string()).collect(),
+                ));
+                if program == "sudo" {
+                    CommandOutcome {
+                        success: false,
+                        stderr: "a password is required".to_string(),
+                        ..Default::default()
+                    }
+                } else {
+                    CommandOutcome {
+                        success: true,
+                        ..Default::default()
+                    }
+                }
+            }
+        }
+
+        let fallback = SudoFallbackRunner {
+            calls: RefCell::new(Vec::new()),
+        };
+        let outcome =
+            control_service_privileged(&fallback, &Engine::default(), ServiceAction::Restart);
+        assert!(outcome.success);
+        let calls = fallback.calls.borrow();
+        assert_eq!(calls[0].0, "sudo");
+        assert_eq!(
+            calls[1],
+            (
+                "pkexec".to_string(),
+                vec![
+                    "systemctl".to_string(),
+                    "restart".to_string(),
+                    "zapret2".to_string(),
+                ],
+            )
         );
     }
 
@@ -3118,6 +4100,48 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
+    fn mirror_host_list_updates_installed_runtime() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-mirror-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("lists")).unwrap();
+        std::fs::create_dir_all(root.join("zapret-hub/lists")).unwrap();
+        std::fs::write(root.join("lists/list-general.txt"), "old\n").unwrap();
+        std::fs::write(root.join("zapret-hub/lists/list-general.txt"), "old\n").unwrap();
+        let engine = Engine::from_manifest(
+            &format!(
+                "id = t\nservice = t\nprocess = t\nbinary = bin/t\nconfig = {}\n",
+                root.join("config").display()
+            ),
+            &root,
+        )
+        .unwrap();
+
+        let mirrored =
+            mirror_host_list(&engine, &root.join("lists/list-general.txt"), "new\n").unwrap();
+        assert_eq!(
+            mirrored.as_deref(),
+            Some(root.join("zapret-hub/lists/list-general.txt").as_path())
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("zapret-hub/lists/list-general.txt")).unwrap(),
+            "new\n"
+        );
+
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, "x\n").unwrap();
+        assert_eq!(mirror_host_list(&engine, &outside, "x\n").unwrap(), None);
+
+        std::fs::remove_dir_all(root.join("zapret-hub/lists")).unwrap();
+        assert_eq!(
+            mirror_host_list(&engine, &root.join("lists/list-general.txt"), "x\n").unwrap(),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn host_list_dir_falls_back_to_ipset() {
         let root =
             std::env::temp_dir().join(format!("zapret-hub-ipset-test-{}", std::process::id()));
@@ -3132,5 +4156,448 @@ Inter-|   Receive                                                |  Transmit
         assert!(discover_host_lists(&engine).is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_root_and_engine_at_root() {
+        let engine = custom_engine();
+        assert_eq!(
+            strategy_install_root(&engine),
+            Path::new("/bundle/engines/custom/zapret-hub")
+        );
+
+        let installed = engine_at_root(&engine, Path::new("/opt/zapret2/zapret-hub"));
+        assert_eq!(installed.root, Path::new("/opt/zapret2/zapret-hub"));
+        assert_eq!(
+            installed.binary,
+            Path::new("/opt/zapret2/zapret-hub/bin/customd")
+        );
+    }
+
+    #[test]
+    fn system_binary_dir_resolves_service_launch_directory() {
+        // Without the system layout the bundled binary directory is used.
+        assert_eq!(
+            system_binary_dir(&custom_engine()),
+            Path::new("/bundle/engines/custom/bin")
+        );
+
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-system-bin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("nfq2")).unwrap();
+        std::fs::write(root.join("nfq2/nfqws2"), b"").unwrap();
+        std::fs::write(root.join("config"), b"").unwrap();
+        let engine = Engine::from_manifest(
+            &format!(
+                "id = t\nservice = t\nprocess = t\nbinary = bin/t\nconfig = {}\n",
+                root.join("config").display()
+            ),
+            &root,
+        )
+        .unwrap();
+
+        // The launch directory is returned even when `nfqws2` is a symlink.
+        let other = root.join("binaries");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("nfqws2"), b"").unwrap();
+        let _ = std::fs::remove_file(root.join("nfq2/nfqws2"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(other.join("nfqws2"), root.join("nfq2/nfqws2")).unwrap();
+        assert_eq!(system_binary_dir(&engine), root.join("nfq2"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_strategy_args_writes_one_argument_per_line() {
+        let dir = std::env::temp_dir().join(format!("zapret-hub-args-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let engine = custom_engine();
+        let strategy = Strategy {
+            id: "ok".into(),
+            name: "OK".into(),
+            description: String::new(),
+            args: "--name=\"Domain Quic\" --filter-tcp=443".into(),
+        };
+        write_strategy_args(&dir, &strategy, &engine).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ok.args")).unwrap(),
+            "--name=Domain Quic\n--filter-tcp=443\n"
+        );
+
+        let unsafe_strategy = Strategy {
+            id: "../escape".into(),
+            ..strategy
+        };
+        assert!(write_strategy_args(&dir, &unsafe_strategy, &engine).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_engine_runtime_copies_bin_lua_lists() {
+        let root =
+            std::env::temp_dir().join(format!("zapret-hub-runtime-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("lua")).unwrap();
+        std::fs::create_dir_all(root.join("lists")).unwrap();
+        std::fs::create_dir_all(root.join("strategies")).unwrap();
+        std::fs::write(root.join("bin/customd"), b"bin").unwrap();
+        std::fs::write(root.join("lua/helper.lua"), b"lua").unwrap();
+        std::fs::write(root.join("lists/list.txt"), b"list").unwrap();
+
+        let engine = Engine::from_manifest(
+            "id = t\nservice = t\nprocess = t\nbinary = bin/customd\n",
+            &root,
+        )
+        .unwrap();
+        let dest = root.join("installed");
+        let copied = copy_engine_runtime(&engine, &dest).unwrap();
+
+        assert_eq!(copied.root, dest);
+        assert_eq!(copied.binary, dest.join("bin/customd"));
+        assert!(dest.join("bin/customd").is_file());
+        assert!(dest.join("lua/helper.lua").is_file());
+        assert!(dest.join("lists/list.txt").is_file());
+        assert!(!dest.join("strategies").exists());
+
+        let missing = Engine::from_manifest(
+            "id = t\nservice = t\nprocess = t\nbinary = bin/customd\n",
+            &root.join("missing"),
+        )
+        .unwrap();
+        assert!(copy_engine_runtime(&missing, &root.join("other")).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_apply_output_reads_success_and_error() {
+        let outcome =
+            parse_apply_output("noise line\napplied\tflowseal-general\t/opt/zapret2/config.bak\n")
+                .unwrap();
+        assert_eq!(outcome.strategy_id, "flowseal-general");
+        assert_eq!(outcome.backup, Path::new("/opt/zapret2/config.bak"));
+
+        assert_eq!(
+            parse_apply_output("error\tstrategy validation failed\n").unwrap_err(),
+            "strategy validation failed"
+        );
+        assert_eq!(parse_apply_output("error\n").unwrap_err(), "apply failed");
+        assert_eq!(
+            parse_apply_output("applied\t\t\n").unwrap_err(),
+            "apply output is missing the strategy id"
+        );
+        assert_eq!(
+            parse_apply_output("nothing useful").unwrap_err(),
+            "apply script produced no result"
+        );
+    }
+
+    #[test]
+    fn settings_roundtrip_and_defaults() {
+        assert!(AppSettings::default().close_to_tray);
+        assert!(!AppSettings::parse("close_to_tray = false\n").close_to_tray);
+        assert!(AppSettings::parse("# comment\nclose_to_tray = true\n").close_to_tray);
+        assert!(AppSettings::parse("garbage").close_to_tray);
+
+        let path =
+            std::env::temp_dir().join(format!("zapret-hub-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let settings = AppSettings {
+            close_to_tray: false,
+        };
+        write_settings(&path, &settings).unwrap();
+        assert_eq!(read_settings(&path), settings);
+        assert_eq!(
+            read_settings(&path.with_extension("missing")),
+            AppSettings::default()
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn instance_listener_allows_only_one_primary() {
+        let path = std::env::temp_dir().join(format!(
+            "zapret-hub-instance-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let primary = match InstanceListener::acquire(&path).unwrap() {
+            InstanceAcquire::Primary(listener) => listener,
+            InstanceAcquire::Secondary => panic!("first acquire must be primary"),
+        };
+        assert!(matches!(
+            InstanceListener::acquire(&path).unwrap(),
+            InstanceAcquire::Secondary
+        ));
+        assert!(primary.wait_for_show());
+
+        drop(primary);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn instance_listener_replaces_a_stale_socket() {
+        let path =
+            std::env::temp_dir().join(format!("zapret-hub-stale-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        drop(UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+
+        let primary = match InstanceListener::acquire(&path).unwrap() {
+            InstanceAcquire::Primary(listener) => listener,
+            InstanceAcquire::Secondary => panic!("stale socket must be replaced"),
+        };
+        drop(primary);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tray_menu_reflects_state_and_actions() {
+        let mut state = TrayState::default();
+        state.update(
+            false,
+            None,
+            vec![
+                TrayStrategy {
+                    id: "a".into(),
+                    name: "A".into(),
+                },
+                TrayStrategy {
+                    id: "b".into(),
+                    name: "B".into(),
+                },
+            ],
+        );
+        let menu = build_tray_menu(&state);
+        assert!(
+            menu.children
+                .iter()
+                .any(|item| item.label == "Start zapret2")
+        );
+        assert_eq!(tray_action_for(&menu, 1), Some(TrayAction::Open));
+        assert_eq!(tray_action_for(&menu, 11), Some(TrayAction::ToggleService));
+        assert_eq!(
+            tray_action_for(&menu, 100),
+            Some(TrayAction::ApplyStrategy("a".into()))
+        );
+        let strategies = find_tray_item(&menu, 20).unwrap();
+        assert_eq!(strategies.children.len(), 2);
+        assert_eq!(
+            strategies.children[0].kind,
+            TrayMenuKind::Radio { checked: false }
+        );
+
+        let revision = state.revision;
+        let strategies = state.strategies.clone();
+        assert!(state.update(true, Some("b".into()), strategies));
+        assert!(state.revision > revision);
+        let strategies = state.strategies.clone();
+        assert!(!state.update(true, Some("b".into()), strategies));
+        let menu = build_tray_menu(&state);
+        assert!(
+            menu.children
+                .iter()
+                .any(|item| item.label == "Stop zapret2")
+        );
+        let strategies = find_tray_item(&menu, 20).unwrap();
+        assert!(
+            strategies.children.iter().any(|item| {
+                item.id == 101 && item.kind == TrayMenuKind::Radio { checked: true }
+            })
+        );
+    }
+
+    #[test]
+    fn parse_hypr_workspace_name_reads_json() {
+        assert_eq!(
+            parse_hypr_workspace_name(
+                "{\n    \"address\": \"1\",\n    \"id\": 1,\n    \"name\": \"1\",\n    \"monitor\": \"DP-1\"\n}"
+            )
+            .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            parse_hypr_workspace_name(r#"{"name":"special:magic"}"#).as_deref(),
+            Some("special:magic")
+        );
+        assert_eq!(parse_hypr_workspace_name("garbage"), None);
+    }
+
+    #[test]
+    fn tg_proxy_config_roundtrip_and_validation() {
+        let config = TgProxyConfig {
+            host: "127.0.0.1".into(),
+            port: 1443,
+            secret: "0123456789abcdef0123456789abcdef".into(),
+            fake_tls_domain: "example.com".into(),
+        };
+        assert_eq!(TgProxyConfig::parse(&config.render()), config);
+        assert!(config.validate().is_ok());
+        assert!(
+            TgProxyConfig {
+                port: 0,
+                ..config.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            TgProxyConfig {
+                secret: "xyz".into(),
+                ..config.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            TgProxyConfig {
+                host: String::new(),
+                ..config
+            }
+            .validate()
+            .is_err()
+        );
+
+        let parsed = TgProxyConfig::parse(
+            "host = 0.0.0.0\nport = 2050\nsecret = \"0123456789abcdef0123456789abcdef\"\n",
+        );
+        assert_eq!(parsed.host, "0.0.0.0");
+        assert_eq!(parsed.port, 2050);
+        assert_eq!(parsed.secret.len(), 32);
+    }
+
+    #[test]
+    fn tg_proxy_load_generates_a_secret() {
+        let dir =
+            std::env::temp_dir().join(format!("zapret-hub-tg-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("tg-proxy.conf");
+
+        let config = load_tg_proxy_config(&path);
+        assert!(config.validate().is_ok());
+        assert_eq!(config.secret.len(), 32);
+        assert!(path.is_file());
+        assert_eq!(load_tg_proxy_config(&path), config);
+
+        let secret = random_secret();
+        assert_eq!(secret.len(), 32);
+        assert!(secret.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_ne!(secret, random_secret());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tg_proxy_args_and_link() {
+        let config = TgProxyConfig {
+            host: "127.0.0.1".into(),
+            port: 1443,
+            secret: "0123456789abcdef0123456789abcdef".into(),
+            fake_tls_domain: String::new(),
+        };
+        assert_eq!(
+            tg_proxy_args(&config),
+            vec![
+                "-m",
+                "proxy.tg_ws_proxy",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "1443",
+                "--secret",
+                "0123456789abcdef0123456789abcdef",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            tg_proxy_link(&config),
+            "tg://proxy?server=127.0.0.1&port=1443&secret=dd0123456789abcdef0123456789abcdef"
+        );
+
+        let fake = TgProxyConfig {
+            fake_tls_domain: "example.com".into(),
+            ..config.clone()
+        };
+        assert!(tg_proxy_link(&fake).starts_with(
+            "tg://proxy?server=127.0.0.1&port=1443&secret=ee0123456789abcdef0123456789abcdef"
+        ));
+        assert!(
+            tg_proxy_args(&fake)
+                .ends_with(&["--fake-tls-domain".to_string(), "example.com".to_string()])
+        );
+
+        let any = TgProxyConfig {
+            host: "0.0.0.0".into(),
+            ..config
+        };
+        assert!(tg_proxy_link(&any).contains("server=127.0.0.1"));
+    }
+
+    #[test]
+    fn tg_proxy_paths_and_setup_commands() {
+        assert_eq!(
+            tg_proxy_bundle(&custom_engine()),
+            Path::new("/bundle/engines/tg-ws-proxy")
+        );
+
+        let venv = Path::new("/data/venv");
+        let bundle = Path::new("/bundle/tg-ws-proxy");
+        let uv = tg_proxy_setup_commands(venv, bundle, true);
+        assert_eq!(uv[0], ["uv", "venv", "--quiet", "/data/venv"]);
+        assert_eq!(&uv[1][..4], ["uv", "pip", "install", "--quiet"]);
+        assert!(uv[1].contains(&"/data/venv/bin/python".to_string()));
+        assert!(uv[1].contains(&"/bundle/tg-ws-proxy/requirements.txt".to_string()));
+
+        let fallback = tg_proxy_setup_commands(venv, bundle, false);
+        assert_eq!(fallback[0], ["python3", "-m", "venv", "/data/venv"]);
+        assert_eq!(fallback[1][0], "/data/venv/bin/python");
+
+        let dir =
+            std::env::temp_dir().join(format!("zapret-hub-tg-ready-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = dir.join("bundle");
+        let venv = dir.join("venv");
+        std::fs::create_dir_all(bundle.join("proxy")).unwrap();
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(bundle.join("proxy/tg_ws_proxy.py"), b"").unwrap();
+        std::fs::write(venv.join("bin/python"), b"").unwrap();
+        assert!(tg_proxy_ready(&bundle, &venv));
+        std::fs::remove_file(bundle.join("proxy/tg_ws_proxy.py")).unwrap();
+        assert!(!tg_proxy_ready(&bundle, &venv));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_buffer_is_bounded() {
+        let mut buffer = LogBuffer::new(2);
+        assert!(buffer.is_empty());
+        buffer.push("one");
+        buffer.push("two");
+        buffer.push("three");
+        assert_eq!(buffer.len(), 2);
+        assert_eq!(buffer.joined(), "two\nthree");
+        assert_eq!(buffer.lines().collect::<Vec<_>>(), vec!["two", "three"]);
+        buffer.clear();
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn tray_icon_is_argb_with_transparent_corners() {
+        let data = tray_icon_argb();
+        assert_eq!(data.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
+        assert_eq!(&data[0..4], &[0, 0, 0, 0]);
+        assert!(
+            data.chunks(4)
+                .any(|pixel| pixel[0] == 255 && pixel[2] == 197 && pixel[3] == 94)
+        );
     }
 }
