@@ -1,97 +1,122 @@
 # zapret-hub
 
-A small desktop app (Rust + [GPUI Kit](https://gpui-kit.com)) that manages
-[zapret2](https://github.com/bol-van/zapret2) on Linux.
+Небольшое десктопное приложение (Rust + [GPUI Kit](https://gpui-kit.com)) для
+управления [zapret2](https://github.com/bol-van/zapret2) на Linux.
 
-## What it does
+[English version](README.en.md)
 
-The **Engine settings** tab is the main dashboard:
+## Скриншоты
 
-- a live **kernel traffic** chart: total throughput for all non-loopback
-  interfaces, sampled from `/proc/net/dev` every 2 s and covering the last
-  3 minutes, with current Down/Up rates below it;
-- **systemd controls**: `Start`, `Stop` and `Restart` run
-  `systemctl <action> <unit>` on a background thread. Permission and polkit
-  errors are reported inline instead of failing silently;
-- **target checks** for the running engine: HTTP, TLS 1.2, TLS 1.3 and ping
-  probes against the endpoints in `check/targets.txt`, with `OK` / `SSL` /
-  `UNSUP` / `ERROR` states for each target. While a run is in progress the
-  button shows a spinner and the previous results are cleared, so a re-run
-  never shows stale greens. The card and the bottom info card show which
-  strategy the config currently loads;
-- a full-width card pinned to the bottom with the **strategy**, **version**, the
-  active **config** path and the **last check** time;
-- auto-refresh every 2 s.
+### Engine settings
 
-The **Strategies** tab shows one card per preset:
+![Engine settings](docs/screenshots/engine.png)
 
-- 27 bundled presets (three from upstream zapret2 and 24 from Flowseal), plus a
-  git repository loader that clones or updates a remote set into the user cache;
-- every card has its own **Check** button that runs the preset against the target
-  endpoints in an isolated network namespace. The result opens a modal with
-  every probe, whose **Switch to strategy** button installs the preset and
-  restarts the service. **Switch** on the card applies the preset directly,
-  without running a check. **Check all** runs the presets one after another and
-  updates each card as it goes;
-- clicking a card shows its fully expanded `nfqws2` options.
+### Strategies
 
-The **Hosts** tab lists the host and IP list files used by the strategy presets
-and opens any of them in a plain-text editor with `Save` and `Reload`. Saved
-lists are also copied into the applied runtime
-(`<config dir>/zapret-hub/lists`); the service has to be restarted to reload
-them (`Restart` on the Engine tab, or the tray menu).
+![Strategies](docs/screenshots/strategies.png)
 
-The **Telegram** tab runs the bundled [Flowseal
-tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) MTProto WebSocket proxy:
+### Hosts
 
-- `Start`, `Stop` и `Restart` manage a Python process launched from the
-  vendored package, with its output shown in a live log card. A proxy that is
-  already running (for example after an app restart or a crash) is detected by
-  its `/proc` command line and adopted, so `Stop` and `Restart` keep working;
-- the **Connection** card edits host, port, secret and the optional Fake TLS
-  domain. Settings are stored in
-  `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf`; `Regenerate secret` creates a new
-  32-character MTProto secret, while `Copy link` and `Open in Telegram` use the
-  resulting `tg://proxy` link. Enable the proxy in Telegram → Settings →
-  Advanced → Connection type → Proxy, or import the link;
-- `Install dependencies` creates a virtual environment at
-  `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv` (with `uv` when available,
-  otherwise `python3 -m venv`) and installs the vendored `requirements.txt`.
+![Hosts](docs/screenshots/hosts.png)
 
-The proxy works with or without zapret2 running.
+### Telegram
 
-The **Settings** tab offers `System`, `Light` and `Dark` themes. The app starts
-in **System** mode, following the desktop's light/dark appearance (including
-appearance changes reported while it is running). It also has a **Close to
-tray** switch: when enabled, closing the window keeps the app running in the
-system tray instead of quitting.
+![Telegram](docs/screenshots/telegram.png)
 
-## Run
+### Settings
+
+![Settings](docs/screenshots/settings.png)
+
+## Что умеет
+
+Вкладка **Engine settings** — главная панель:
+
+- живой график **трафика ядра**: суммарная пропускная способность всех
+  не-loopback интерфейсов, выборка из `/proc/net/dev` каждые 2 с за последние
+  3 минуты, ниже — текущие скорости Down/Up;
+- **управление systemd**: `Start`, `Stop` и `Restart` выполняют
+  `systemctl <action> <unit>` в фоновом потоке. Ошибки прав и polkit
+  показываются прямо в интерфейсе, а не теряются;
+- **проверки целей** для запущенного движка: HTTP, TLS 1.2, TLS 1.3 и ping по
+  адресам из `check/targets.txt`, со статусами `OK` / `SSL` / `UNSUP` /
+  `ERROR`. Пока идёт проверка, кнопка показывает спиннер, а прошлые результаты
+  очищаются, чтобы не оставалось устаревших зелёных отметок. Карточка и нижняя
+  информационная панель показывают, какую стратегию сейчас загружает конфиг;
+- закреплённая внизу карточка со **стратегией**, **версией**, путём к активному
+  **конфигу** и временем **последней проверки**;
+- автообновление каждые 2 с.
+
+Вкладка **Strategies** показывает по карточке на каждый пресет:
+
+- 27 встроенных пресетов (три из upstream zapret2 и 24 из Flowseal), а также
+  загрузчик git-репозитория, который клонирует или обновляет удалённый набор в
+  пользовательском кэше;
+- у каждой карточки есть кнопка **Check**, которая запускает пресет против
+  целевых адресов в изолированном network namespace. Результат открывает
+  модалку со всеми пробами, где **Switch to strategy** устанавливает пресет и
+  перезапускает сервис. **Switch** на карточке применяет пресет сразу, без
+  проверки. **Check all** прогоняет пресеты по очереди и обновляет каждую
+  карточку по ходу;
+- клик по карточке разворачивает полный набор опций `nfqws2`.
+
+Вкладка **Hosts** перечисляет файлы списков хостов и IP, используемые
+пресетами, и открывает любой из них в текстовом редакторе с кнопками `Save` и
+`Reload`. Сохранённые списки также копируются в применённый runtime
+(`<config dir>/zapret-hub/lists`); чтобы сервис их подхватил, его нужно
+перезапустить (`Restart` на вкладке Engine или в меню трея).
+
+Вкладка **Telegram** запускает встроенный MTProto WebSocket-прокси
+[Flowseal tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy):
+
+- `Start`, `Stop` и `Restart` управляют Python-процессом из вендоренного
+  пакета, его вывод показывается в live-логе. Уже запущенный прокси (например,
+  после перезапуска приложения или падения) находится по командной строке в
+  `/proc` и подхватывается, поэтому `Stop` и `Restart` продолжают работать;
+- карточка **Connection** редактирует host, port, secret и необязательный
+  Fake TLS domain. Настройки хранятся в
+  `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf`; `Regenerate secret` создаёт новый
+  32-символьный MTProto secret, а `Copy link` и `Open in Telegram` используют
+  получившуюся ссылку `tg://proxy`. Включите прокси в Telegram → Settings →
+  Advanced → Connection type → Proxy или импортируйте ссылку;
+- `Install dependencies` создаёт виртуальное окружение в
+  `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv` (через `uv`, если он есть, иначе
+  `python3 -m venv`) и устанавливает вендоренный `requirements.txt`.
+
+Прокси работает как вместе с zapret2, так и без него.
+
+Вкладка **Settings** предлагает темы `System`, `Light` и `Dark`. Приложение
+стартует в режиме **System** и следует светлой/тёмной теме рабочего стола (в том
+числе изменениям, приходящим во время работы). Там же переключатель **Close to
+tray**: когда он включён, закрытие окна оставляет приложение работать в системном
+трее.
+
+## Запуск
 
 ```bash
 cd ~/Projects/zapret-hub
 cargo run
 ```
 
-The first build compiles GPUI and its dependencies, so it takes a while.
+Первая сборка компилирует GPUI и его зависимости, поэтому занимает время.
 
-## Bundled engine
+## Встроенный движок
 
-`engines/zapret2/` ships **zapret2 v1.0.8** from
-[bol-van/zapret2](https://github.com/bol-van/zapret2) as the default DPI bypass
-engine: the Linux x86_64 `nfqws2` binary, its MIT license and provenance.
-The app reads `engines/<id>/engine.conf` and falls back to the system install
-(`/opt/zapret2`) when no bundle is found.
+`engines/zapret2/` содержит **zapret2 v1.0.8** из
+[bol-van/zapret2](https://github.com/bol-van/zapret2) как движок DPI-обхода по
+умолчанию: бинарник `nfqws2` для Linux x86_64, лицензию MIT и сведения об
+источнике. Приложение читает `engines/<id>/engine.conf` и откатывается к
+системной установке (`/opt/zapret2`), если бандл не найден.
 
-Other engines can be added as `engines/<id>/engine.conf`; select one with
-`ZAPRET_HUB_ENGINE=<id>`, or point `ZAPRET_HUB_ENGINE_DIR` at another bundle
-directory. See [`engines/README.md`](engines/README.md) for the manifest format.
+Другие движки добавляются как `engines/<id>/engine.conf`; выберите нужный через
+`ZAPRET_HUB_ENGINE=<id>` или укажите другой каталог бандла в
+`ZAPRET_HUB_ENGINE_DIR`. Формат манифеста описан в
+[`engines/README.md`](engines/README.md).
 
-## Bundled strategies
+## Встроенные стратегии
 
-`engines/zapret2/strategies/*.strategy` holds the strategy presets shown in the
-app. Each file is a small `key = value` manifest; a trailing `\` continues a
-long value on the next line:
+`engines/zapret2/strategies/*.strategy` содержит пресеты стратегий, которые
+показывает приложение. Каждый файл — небольшой манифест `key = value`; обратный
+слэш `\` в конце строки продолжает длинное значение на следующей:
 
 ```ini
 id = tls-only
@@ -102,186 +127,184 @@ args = --filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello \
     --lua-desync=multidisorder:pos=1,midsld
 ```
 
-There are two groups of presets:
+Есть две группы пресетов:
 
-- `default`, `tls-only`, `http-only` — taken from the upstream zapret2
+- `default`, `tls-only`, `http-only` — из upstream-набора zapret2
   `config.default`;
-- 24 `flowseal-general*` presets — all the `general*.bat` profile sets from
+- 24 пресета `flowseal-general*` — все наборы профилей `general*.bat` из
   [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
-  (General, ALT, ALT2–ALT14, EXP, Fake TLS Auto, Simple Fake and their
-  variants). Windows-only `--wf-*` filters and game-filter profiles were
-  removed, and list/Lua paths use the `<LISTS>`, `<LUA>` and `<BIN>`
-  placeholders.
+  (General, ALT, ALT2–ALT14, EXP, Fake TLS Auto, Simple Fake и их варианты).
+  Удалены Windows-only фильтры `--wf-*` и игровые профили, а пути к спискам и
+  Lua используют плейсхолдеры `<LISTS>`, `<LUA>` и `<BIN>`.
 
-The same directory layout also ships Flowseal's host lists (`lists/`), Lua
-helpers and fake-packet blobs (`lua/`, `bin/`) and the default target list
-(`check/targets.txt`). The full format, repository layout and provenance are
-documented in [`engines/README.md`](engines/README.md) and
+В том же каталоге лежат списки хостов Flowseal (`lists/`), Lua-хелперы и блобы
+фейковых пакетов (`lua/`, `bin/`), а также список целей по умолчанию
+(`check/targets.txt`). Полный формат, структура репозитория и происхождение
+описаны в [`engines/README.md`](engines/README.md) и
 [`engines/zapret2/SOURCE-flowseal.md`](engines/zapret2/SOURCE-flowseal.md).
 
-### Loading strategies from git
+### Загрузка стратегий из git
 
-The **Strategies** card accepts a git repository URL. The app clones it shallowly
-into `$XDG_CACHE_HOME/zapret-hub/strategies` (or `~/.cache/...`), or resets an
-existing checkout to the remote tip on later loads. Strategy files are read from
-`strategies/` when that directory exists, otherwise from the repository root.
-Repository presets override bundled presets with the same id; the rest of the
-bundled set stays available.
+Карточка **Strategies** принимает URL git-репозитория. Приложение делает
+неглубокий клон в `$XDG_CACHE_HOME/zapret-hub/strategies` (или `~/.cache/...`)
+либо сбрасывает существующий checkout на удалённую вершину при последующих
+загрузках. Файлы стратегий читаются из `strategies/`, если такой каталог есть,
+иначе из корня репозитория. Пресеты из репозитория переопределяют встроенные с
+тем же id; остальной встроенный набор остаётся доступен.
 
-## Target checks
+## Проверка целей
 
-The **Run check** button on the **Engine settings** tab probes every endpoint
-from `check/targets.txt`:
+Кнопка **Run check** на вкладке **Engine settings** проверяет каждый адрес из
+`check/targets.txt`:
 
-- `NAME = "https://host"` entries get an HTTP/1.1, TLS 1.2 and TLS 1.3 `curl`
-  request plus an ICMP ping;
-- `NAME = "PING:1.2.3.4"` entries get a ping only.
+- для записей `NAME = "https://host"` выполняются HTTP/1.1, TLS 1.2 и TLS 1.3
+  запросы через `curl` плюс ICMP ping;
+- для записей `NAME = "PING:1.2.3.4"` выполняется только ping.
 
-The classification mirrors Flowseal's `utils/test zapret.ps1`: certificate and
-DNS-hijack errors become `SSL`, unsupported curl/TLS options become `UNSUP`,
-successful requests become `OK`, everything else is `ERROR`. No proxy is used
-and every request has a 5 s timeout.
+Классификация повторяет `utils/test zapret.ps1` из Flowseal: ошибки сертификата
+и DNS-подмены становятся `SSL`, неподдерживаемые опции curl/TLS — `UNSUP`,
+успешные запросы — `OK`, остальное — `ERROR`. Прокси не используется, у каждого
+запроса таймаут 5 с.
 
-These checks run against **the engine the service is running now**; the card
-shows which strategy the config currently loads.
+Проверки идут против **того движка, который запущен сейчас**; карточка
+показывает, какую стратегию загружает конфиг.
 
-## Isolated strategy checks
+## Изолированные проверки стратегий
 
-Each **Check** button on a strategy card runs that preset without touching the
-active one:
+Каждая кнопка **Check** на карточке стратегии запускает пресет, не затрагивая
+активный:
 
-1. The app copies the engine binary, Lua helpers and lists to a temporary
-   directory and writes the expanded preset arguments one per line.
-2. `check/run-strategy.sh` runs as root (`sudo -n`, falling back to `pkexec`).
-3. The script creates a throwaway network namespace with a veth pair and NAT,
-   starts a private `nfqws2` on a separate NFQUEUE and queues only HTTP/TLS
-   traffic inside that namespace.
-4. The sandbox subnet is marked with `0x40000000`, so the host's running
-   zapret2 skips those packets. The currently active strategy keeps running
-   unchanged.
-5. Every target gets the same HTTP / TLS 1.2 / TLS 1.3 probes as the normal
-   target check, then the namespace, rules and `nfqws2` are removed.
+1. Приложение копирует бинарник движка, Lua-хелперы и списки во временный
+   каталог и записывает развёрнутые аргументы пресета по одному на строку.
+2. `check/run-strategy.sh` запускается от root (`sudo -n`, с откатом на
+   `pkexec`).
+3. Скрипт создаёт одноразовый network namespace с парой veth и NAT, запускает
+   отдельный `nfqws2` на своём NFQUEUE и ставит в очередь только HTTP/TLS
+   трафик внутри этого namespace.
+4. Подсеть песочницы помечается `0x40000000`, поэтому запущенный на хосте
+   zapret2 пропускает эти пакеты. Активная стратегия продолжает работать без
+   изменений.
+5. Каждая цель проходит те же проверки HTTP / TLS 1.2 / TLS 1.3, что и обычная
+   проверка, затем namespace, правила и `nfqws2` удаляются.
 
-**Check all** repeats this for every preset sequentially inside one sandbox run
-and can take a few minutes. The result on each card is the number of successful
-probes, for example `36/36 OK`.
+**Check all** повторяет это для каждого пресета последовательно в одном запуске
+песочницы и может занять несколько минут. Результат на карточке — число успешных
+проб, например `36/36 OK`.
 
-Root is needed to create the namespace and the temporary nftables queue. The
-app tries passwordless `sudo -n` first and then `pkexec`; both are reported
-inline if they fail. The check script lives at
+Root нужен для создания namespace и временной очереди nftables. Приложение
+сначала пробует `sudo -n` без пароля, затем `pkexec`; ошибки обоих показываются
+в интерфейсе. Скрипт проверки лежит в
 [`engines/zapret2/check/run-strategy.sh`](engines/zapret2/check/run-strategy.sh).
 
-## Applying a strategy
+## Применение стратегии
 
-A single-strategy **Check** opens a modal with every probe result. **Switch to
-strategy** installs that preset:
+Проверка одной стратегии открывает модалку со всеми результатами проб. Кнопка
+**Switch to strategy** устанавливает этот пресет:
 
-1. The app copies the engine runtime and writes the preset arguments expanded
-   against a persistent directory next to the config
+1. Приложение копирует runtime движка и записывает аргументы пресета,
+   развёрнутые относительно постоянного каталога рядом с конфигом
    (`<config dir>/zapret-hub`).
-2. `check/apply-strategy.sh` runs as root (`sudo -n`, falling back to
-   `pkexec`). It installs the runtime, copies the fake-packet blobs into the
-   directory zapret2 launches (`$ZAPRET_BASE/nfq2`) and the canonical symlink
-   target, validates the arguments with `nfqws2 --dry-run`, backs up the config
-   and rewrites `NFQWS2_OPT`.
-3. The script restarts the systemd unit. If the restart fails it restores the
-   backup and restarts the previous configuration.
+2. `check/apply-strategy.sh` запускается от root (`sudo -n`, с откатом на
+   `pkexec`). Он устанавливает runtime, копирует блобы фейковых пакетов в
+   каталог, из которого запускается zapret2 (`$ZAPRET_BASE/nfq2`), и в цель
+   канонической симлинки, проверяет аргументы через `nfqws2 --dry-run`, делает
+   резервную копию конфига и переписывает `NFQWS2_OPT`.
+3. Скрипт перезапускает systemd-юнит. Если перезапуск не удался, он
+   восстанавливает резервную копию и запускает предыдущую конфигурацию.
 
-The **Cancel** button closes the modal without touching the service. Each card
-also has a **Switch** button that applies the preset immediately, without a
-check. **Check all** does not open a modal; its per-card counters are updated as
-the batch progresses.
+Кнопка **Cancel** закрывает модалку, не трогая сервис. На каждой карточке также
+есть **Switch**, который применяет пресет сразу, без проверки. **Check all** не
+открывает модалку; счётчики на карточках обновляются по ходу пакетного прогона.
 
-## System tray and single instance
+## Системный трей и единственный экземпляр
 
-zapret-hub registers a StatusNotifierItem, so its icon appears in the Ryoku bar
-(or any other StatusNotifier host). Clicking the icon opens the window; the
-right-click menu offers:
+zapret-hub регистрирует StatusNotifierItem, поэтому его иконка появляется в
+панели Ryoku (или в любом другом StatusNotifier-хосте). Клик по иконке
+открывает окно; меню по правой кнопке предлагает:
 
 - **Open zapret-hub**;
-- the current `zapret2` state and **Start** / **Stop** / **Restart** quick
-actions (run through passwordless `sudo -n`, falling back to `pkexec`);
-- a **Strategies** submenu with every preset; the active one is checked and
-  clicking another one applies it immediately;
+- текущее состояние `zapret2` и быстрые действия **Start** / **Stop** /
+  **Restart** (через `sudo -n` без пароля, с откатом на `pkexec`);
+- подменю **Strategies** со всеми пресетами; активный отмечен, клик по другому
+  сразу применяет его;
 - **Quit zapret-hub**.
 
-Closing the window minimizes it to the tray when **Close to tray** is enabled
-(the default). On Hyprland, where tiled windows ignore the xdg minimize
-request, the window is moved to a dedicated `special:zapret-hub` workspace and
-returned to its previous workspace when opened again. The preference is stored
-in `$XDG_CONFIG_HOME/zapret-hub/settings`. If the tray host is unavailable the
-setting is ignored and closing the window quits normally.
+Закрытие окна сворачивает его в трей, если включён **Close to tray** (по
+умолчанию). На Hyprland, где тайловые окна игнорируют xdg-запрос на
+сворачивание, окно переносится на отдельный workspace `special:zapret-hub` и
+возвращается на прежний workspace при открытии. Настройка хранится в
+`$XDG_CONFIG_HOME/zapret-hub/settings`. Если StatusNotifier-хост недоступен,
+настройка игнорируется, и закрытие окна завершает приложение.
 
-Only one instance runs at a time. A second launch connects to the existing
-instance's socket (`$XDG_RUNTIME_DIR/zapret-hub-<user>.sock`), asks it to bring
-the window back and exits. On Hyprland the app also uses `hyprctl` to focus its
-window when xdg-activation is denied.
+Одновременно работает только один экземпляр. Второй запуск подключается к сокету
+работающего экземпляра (`$XDG_RUNTIME_DIR/zapret-hub-<user>.sock`), просит
+показать окно и завершается. На Hyprland приложение также использует `hyprctl`,
+чтобы сфокусировать своё окно, если xdg-activation отклонён.
 
-## Current scope
+## Текущий охват
 
-The engine binary, its manifest, the bundled strategy presets and their lists
-are shipped with the app. A checked preset can be applied to the live `nfqws2`
-service (see above); the previous config is backed up next to it.
+Бинарник движка, его манифест, встроенные пресеты стратегий и их списки
+поставляются вместе с приложением. Проверенный пресет можно применить к живому
+сервису `nfqws2` (см. выше); предыдущий конфиг сохраняется рядом как резервная
+копия.
 
-## Roadmap
+## Планы
 
-- Stream per-preset progress during `Check all`.
-- Show recent `journalctl -u zapret2` lines.
-- Toggle individual profiles (Discord, QUIC, media ports).
+- Потоковый прогресс по каждому пресету во время `Check all`.
+- Показ последних строк `journalctl -u zapret2`.
+- Переключение отдельных профилей (Discord, QUIC, медиа-порты).
 
-## Credits
+## Благодарности
 
-- **zapret / zapret2** — [bol-van](https://github.com/bol-van/zapret2). The
-  bundled engine, Lua helpers and the original DPI bypass techniques.
-- **Strategies and host lists** —
+- **zapret / zapret2** — [bol-van](https://github.com/bol-van/zapret2).
+  Встроенный движок, Lua-хелперы и оригинальные техники DPI-обхода.
+- **Стратегии и списки хостов** —
   [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
-  (MIT). The `flowseal-*` presets, `lists/`, `lua/`, fake-packet blobs and
-  `check/targets.txt` are adapted from that project. Upstream provenance and
-  the license are kept in
-  [`engines/zapret2/SOURCE-flowseal.md`](engines/zapret2/SOURCE-flowseal.md) and
+  (MIT). Пресеты `flowseal-*`, `lists/`, `lua/`, блобы фейковых пакетов и
+  `check/targets.txt` адаптированы из этого проекта. Сведения об источнике и
+  лицензия лежат в
+  [`engines/zapret2/SOURCE-flowseal.md`](engines/zapret2/SOURCE-flowseal.md) и
   [`engines/zapret2/LICENSE-flowseal.txt`](engines/zapret2/LICENSE-flowseal.txt).
-- **Test mechanism** — the target-probing and status classification follow
-  Flowseal's `utils/test zapret.ps1`.
-- **Telegram proxy** —
-  [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) (MIT). The
-  vendored `proxy/` package and its license are kept in
+- **Механизм проверки** — проверка целей и классификация статусов повторяют
+  `utils/test zapret.ps1` из Flowseal.
+- **Telegram-прокси** —
+  [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) (MIT).
+  Вендоренный пакет `proxy/` и его лицензия лежат в
   [`engines/tg-ws-proxy/`](engines/tg-ws-proxy/).
 
-## Tests
+## Тесты
 
-Logic lives in `crates/core` and is covered by fast, GPUI-free unit tests:
+Логика живёт в `crates/core` и покрыта быстрыми unit-тестами без GPUI:
 
 ```bash
 cargo test -p zapret-hub-core
 ```
 
-Command execution is abstracted behind the `CommandRunner` trait, so tests use
-canned stdout and never call real `systemctl`/`pgrep`/`nfqws2`/`git`/`curl`.
-Traffic tests parse canned `/proc/net/dev` text; target-check tests parse canned
-curl and ping output; sandbox tests parse canned script output and prepare fake
-engine trees. Strategy parsing, service control, git caching, target parsing,
-status classification, the tray menu model, settings persistence and the
-single-instance socket are covered the same way.
+Выполнение команд абстрагировано трейтом `CommandRunner`, поэтому тесты
+используют заранее заданный stdout и никогда не вызывают настоящие
+`systemctl`/`pgrep`/`nfqws2`/`git`/`curl`. Тесты трафика разбирают заготовленный
+текст `/proc/net/dev`; тесты проверки целей — вывод curl и ping; тесты песочницы
+— вывод скрипта и готовят фейковые деревья движка. Разбор стратегий, управление
+сервисом, кэш git, разбор целей, классификация статусов, модель меню трея,
+сохранение настроек и сокет единственного экземпляра покрыты так же.
 
-`cargo test --workspace` additionally builds and tests the GUI crate (compiles
-GPUI, so it is slow).
+`cargo test --workspace` дополнительно собирает и тестирует GUI-крейт
+(компилирует GPUI, поэтому долго).
 
-## Layout
+## Структура
 
-- `src/main.rs` — the entry point: single-instance socket, tray registration
-  and window startup.
-- `src/app/` — the GPUI UI split by feature: `mod.rs` (state and constructor),
+- `src/main.rs` — точка входа: single-instance сокет, запуск трея и окна.
+- `src/app/` — GPUI-интерфейс по модулям: `mod.rs` (состояние и конструктор),
   `engine.rs`, `strategies.rs`, `hosts.rs`, `telegram.rs`, `settings.rs`,
-  `shell.rs` (sidebar and `Render`), `tray_actions.rs`, `tasks.rs` (blocking
-  work), `hypr.rs` (Hyprland helpers), `check_modal.rs` (single-strategy result
-  modal) and `model.rs`; `prelude.rs` collects the shared imports.
-- `src/tray.rs` — the StatusNotifierItem and DBusMenu adapters used by the
-  desktop tray.
-- `crates/core/` (`zapret-hub-core`) — GPUI-free logic split into modules:
+  `shell.rs` (сайдбар и `Render`), `tray_actions.rs`, `tasks.rs` (блокирующая
+  работа), `hypr.rs` (Hyprland), `check_modal.rs` (модалка результата
+  стратегии) и `model.rs`; общие импорты — `prelude.rs`.
+- `src/tray.rs` — адаптеры StatusNotifierItem и DBusMenu для системного трея.
+- `crates/core/` (`zapret-hub-core`) — логика без GPUI по модулям:
   `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme` and `telegram`, with the unit tests split across `tests/` by
-  module (shared stubs live in `tests/common.rs`).
-- `engines/` — bundled DPI engines, their manifests, strategy presets, lists
-  and check targets (default: `zapret2`), plus the vendored `tg-ws-proxy`
-  package used by the Telegram tab.
+  `tray`/`theme` и `telegram`; unit-тесты разложены по `tests/` по модулям
+  (общие заглушки — в `tests/common.rs`).
+- `engines/` — встроенные DPI-движки, их манифесты, пресеты стратегий, списки и
+  цели проверок (по умолчанию `zapret2`), а также вендоренный пакет
+  `tg-ws-proxy` для вкладки Telegram.

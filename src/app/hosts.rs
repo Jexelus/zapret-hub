@@ -106,6 +106,7 @@ impl ZapretHub {
             .h_flex()
             .flex_1()
             .min_h_0()
+            .items_start()
             .gap_4()
             .child(
                 div()
