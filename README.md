@@ -48,9 +48,10 @@
 
 Вкладка **Strategies** показывает по карточке на каждый пресет:
 
-- 27 встроенных пресетов (три из upstream zapret2 и 24 из Flowseal), а также
-  загрузчик git-репозитория, который клонирует или обновляет удалённый набор в
-  пользовательском кэше;
+- 24 встроенных пресета Flowseal, а также загрузчик git-репозитория, который
+  по умолчанию указывает на
+  [`Jexelus/zapret-hub-strategies`](https://github.com/Jexelus/zapret-hub-strategies)
+  и обновляет набор в пользовательском кэше;
 - у каждой карточки есть кнопка **Check**, которая запускает пресет против
   целевых адресов в изолированном network namespace. Результат открывает
   модалку со всеми пробами, где **Switch to strategy** устанавливает пресет и
@@ -112,6 +113,19 @@ cargo run
 `ZAPRET_HUB_ENGINE_DIR`. Формат манифеста описан в
 [`engines/README.md`](engines/README.md).
 
+Если zapret2 в системе не установлен, вкладка **Engine settings** показывает
+карточку установки. Кнопка **Install zapret2**:
+
+- копирует встроенный runtime (`nfqws2`, блобы, Lua-хелперы и списки) в
+  `/opt/zapret2`;
+- устанавливает upstream init-скрипты и unit `zapret2.service`;
+- генерирует `/opt/zapret2/config` из пресета `flowseal-general-alt` и
+  определяет WAN-интерфейс по маршруту по умолчанию;
+- включает и запускает сервис (через `sudo -n` или `pkexec`).
+
+Существующий `/opt/zapret2/config` не перезаписывается. Если установка
+неполная (нет бинарника, конфига или unit), карточка предлагает её починить.
+
 ## Встроенные стратегии
 
 `engines/zapret2/strategies/*.strategy` содержит пресеты стратегий, которые
@@ -119,23 +133,23 @@ cargo run
 слэш `\` в конце строки продолжает длинное значение на следующей:
 
 ```ini
-id = tls-only
-name = TLS only
-description = HTTPS desynchronization from the upstream default set
-args = --filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello \
-    --lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000 \
-    --lua-desync=multidisorder:pos=1,midsld
+id = flowseal-general-alt
+name = Flowseal ALT
+description = Profile set from Flowseal's general (ALT).bat
+args = --lua-init=@<LUA>/blobs.lua --lua-init=@<LUA>/zapret-lib.lua \
+    --filter-tcp=443 --hostlist=<LISTS>/list-general.txt \
+    --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls
 ```
 
-Есть две группы пресетов:
-
-- `default`, `tls-only`, `http-only` — из upstream-набора zapret2
-  `config.default`;
-- 24 пресета `flowseal-general*` — все наборы профилей `general*.bat` из
-  [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
-  (General, ALT, ALT2–ALT14, EXP, Fake TLS Auto, Simple Fake и их варианты).
-  Удалены Windows-only фильтры `--wf-*` и игровые профили, а пути к спискам и
-  Lua используют плейсхолдеры `<LISTS>`, `<LUA>` и `<BIN>`.
+В комплекте 24 пресета `flowseal-general*` — все наборы профилей
+`general*.bat` из
+[Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
+(General, ALT, ALT2–ALT14, EXP, Fake TLS Auto, Simple Fake и их варианты).
+Удалены Windows-only фильтры `--wf-*` и игровые профили, а пути к спискам и Lua
+используют плейсхолдеры `<LISTS>`, `<LUA>` и `<BIN>`. Стартовые пресеты
+`default`, `tls-only` и `http-only` удалены: они не отрабатывали как надо.
+Актуальный набор загружается и обновляется из
+[Jexelus/zapret-hub-strategies](https://github.com/Jexelus/zapret-hub-strategies).
 
 В том же каталоге лежат списки хостов Flowseal (`lists/`), Lua-хелперы и блобы
 фейковых пакетов (`lua/`, `bin/`), а также список целей по умолчанию
@@ -145,12 +159,16 @@ args = --filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello \
 
 ### Загрузка стратегий из git
 
-Карточка **Strategies** принимает URL git-репозитория. Приложение делает
-неглубокий клон в `$XDG_CACHE_HOME/zapret-hub/strategies` (или `~/.cache/...`)
-либо сбрасывает существующий checkout на удалённую вершину при последующих
-загрузках. Файлы стратегий читаются из `strategies/`, если такой каталог есть,
-иначе из корня репозитория. Пресеты из репозитория переопределяют встроенные с
-тем же id; остальной встроенный набор остаётся доступен.
+Карточка **Strategies** уже заполнена URL
+`https://github.com/Jexelus/zapret-hub-strategies` по умолчанию. Приложение
+делает неглубокий клон в `$XDG_CACHE_HOME/zapret-hub/strategies` (или
+`~/.cache/...`) либо сбрасывает существующий checkout на удалённую вершину при
+последующих загрузках. При старте приложение читает уже склонированный кэш без
+обращения к сети, поэтому обновлённый набор сохраняется между запусками;
+кнопка **Load** обновляет его. Файлы стратегий читаются из `strategies/`, если
+такой каталог есть, иначе из корня репозитория. Пресеты из репозитория
+переопределяют встроенные с тем же id; остальной встроенный набор остаётся
+доступен.
 
 ## Проверка целей
 
@@ -303,8 +321,8 @@ cargo test -p zapret-hub-core
 - `crates/core/` (`zapret-hub-core`) — логика без GPUI по модулям:
   `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme` и `telegram`; unit-тесты разложены по `tests/` по модулям
-  (общие заглушки — в `tests/common.rs`).
+  `tray`/`theme`, `telegram` и `install`; unit-тесты разложены по `tests/` по
+  модулям (общие заглушки — в `tests/common.rs`).
 - `engines/` — встроенные DPI-движки, их манифесты, пресеты стратегий, списки и
   цели проверок (по умолчанию `zapret2`), а также вендоренный пакет
   `tg-ws-proxy` для вкладки Telegram.

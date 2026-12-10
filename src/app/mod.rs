@@ -46,6 +46,9 @@ pub(crate) struct ZapretHub {
     pub(crate) repo_url: Entity<InputState>,
     pub(crate) service_busy: bool,
     pub(crate) service_notice: Option<Notice>,
+    pub(crate) install_state: SystemInstall,
+    pub(crate) install_busy: bool,
+    pub(crate) install_notice: Option<Notice>,
     pub(crate) strategy_busy: bool,
     pub(crate) strategy_notice: Option<Notice>,
     pub(crate) check_targets: Vec<CheckTarget>,
@@ -146,7 +149,9 @@ impl ZapretHub {
 
         let engine = Engine::discover();
         let bundled_strategies = load_strategies(&engine.strategy_dir());
-        let strategies = bundled_strategies.clone();
+        let cached_repo = strategy_repo_dir(&strategy_cache_root(), DEFAULT_STRATEGY_REPO);
+        let repository_strategies = load_strategies(&strategy_repo_search_dir(&cached_repo));
+        let strategies = merge_strategies(repository_strategies, bundled_strategies.clone());
         let active_strategy = read_active_strategy(&engine, &strategies);
         let check_targets = load_check_targets(&engine);
         let check_rows = check_targets
@@ -184,6 +189,7 @@ impl ZapretHub {
         let tg_bundle = tg_proxy_bundle(&engine);
         let tg_venv = tg_proxy_venv();
         let tg_external_pid = find_tg_proxy(&tg_config);
+        let install_state = system_install_state(&engine);
         let tg_host =
             cx.new(|cx| InputState::new(window, cx).default_value(tg_config.host.clone()));
         let tg_port =
@@ -196,9 +202,8 @@ impl ZapretHub {
 
         let probe_engine = engine.clone();
 
-        let repo_url = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://github.com/user/zapret-strategies.git")
-        });
+        let repo_url =
+            cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_STRATEGY_REPO));
         let repo_events = cx.subscribe(&repo_url, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.load_strategies_from_repo(cx);
@@ -241,6 +246,9 @@ impl ZapretHub {
                         if let Some(point) = point {
                             view.traffic.push(point);
                         }
+                        if !view.install_busy {
+                            view.install_state = system_install_state(&view.engine);
+                        }
                         view.refresh_tg_status();
                         view.sync_tray();
                         cx.notify();
@@ -264,6 +272,9 @@ impl ZapretHub {
             repo_url,
             service_busy: false,
             service_notice: None,
+            install_state,
+            install_busy: false,
+            install_notice: None,
             strategy_busy: false,
             strategy_notice: None,
             check_targets,

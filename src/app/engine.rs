@@ -3,6 +3,14 @@ use crate::app::*;
 
 impl ZapretHub {
     pub(crate) fn run_service_action(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
+        if !self.install_state.is_complete() {
+            self.service_notice = Some(Notice {
+                ok: false,
+                text: "Install zapret2 first".to_string(),
+            });
+            cx.notify();
+            return;
+        }
         if self.service_busy {
             return;
         }
@@ -219,8 +227,165 @@ impl ZapretHub {
             .into_any_element()
     }
 
+    /// Installs the bundled zapret2 runtime and its systemd unit.
+    pub(crate) fn run_install(&mut self, cx: &mut Context<Self>) {
+        let retry = self
+            .install_notice
+            .as_ref()
+            .is_some_and(|notice| !notice.ok);
+        if self.install_busy || (self.install_state.is_complete() && !retry) {
+            return;
+        }
+
+        let engine = self.engine.clone();
+        self.install_busy = true;
+        self.install_notice = Some(Notice {
+            ok: true,
+            text: "Installing zapret2…".to_string(),
+        });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let dir = install_temp_dir();
+                    let result = write_default_strategy_args(&engine, &dir)
+                        .and_then(|args| install_zapret2(&SystemCommands, &engine, &args));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    result
+                })
+                .await;
+
+            this.update(cx, |view, cx| {
+                view.install_busy = false;
+                view.install_state = system_install_state(&view.engine);
+                match result {
+                    Ok(_) => {
+                        view.status = ZapretStatus::read(&view.engine);
+                        view.install_notice = Some(Notice {
+                            ok: true,
+                            text: "zapret2 installed and started".to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        view.install_notice = Some(Notice {
+                            ok: false,
+                            text: err,
+                        });
+                    }
+                }
+                view.sync_tray();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Prominent call to action shown while the system installation is missing.
+    pub(crate) fn render_install_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let base = system_base_dir(&self.engine).display().to_string();
+        let install_text = format!(
+            "The bundled engine will be copied to {base}, and {} will be enabled and started.",
+            self.engine.service
+        );
+        let title = if self.install_state.is_complete() {
+            "zapret2 installation failed"
+        } else {
+            "zapret2 is not installed"
+        };
+        let chip = |label: &'static str, present: bool| {
+            div()
+                .h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Label::new(if present { "✓" } else { "✗" })
+                        .text_sm()
+                        .text_color(if present { cx.theme().success } else { danger }),
+                )
+                .child(Label::new(label).text_xs().text_color(muted))
+        };
+
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(danger)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(Label::new(title).text_lg().font_medium())
+                            .child(Label::new(install_text).text_sm().text_color(muted))
+                            .child(
+                                Label::new("Requires root access via sudo -n or pkexec.")
+                                    .text_xs()
+                                    .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .children(self.install_busy.then(|| Spinner::new().small()))
+                            .child(
+                                Button::new("install-zapret2")
+                                    .label(if self.install_busy {
+                                        "Installing…"
+                                    } else if self.install_state.is_complete() {
+                                        "Retry installation"
+                                    } else {
+                                        "Install zapret2"
+                                    })
+                                    .primary()
+                                    .disabled(self.install_busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_install(cx))),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_4()
+                    .child(chip("nfqws2", self.install_state.binary))
+                    .child(chip("config", self.install_state.config))
+                    .child(chip("systemd unit", self.install_state.unit)),
+            )
+            .children(self.install_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { danger })
+            }))
+            .into_any_element()
+    }
+
     /// Engine settings: traffic, systemd controls and the loaded engine card.
     pub(crate) fn render_engine(&self, cx: &mut Context<Self>) -> AnyElement {
+        let installed = self.install_state.is_complete();
+        let install_failed = self
+            .install_notice
+            .as_ref()
+            .is_some_and(|notice| !notice.ok);
         div()
             .v_flex()
             .flex_1()
@@ -237,9 +402,13 @@ impl ZapretHub {
                             .v_flex()
                             .w_full()
                             .gap_4()
+                            .children(
+                                (!installed || install_failed)
+                                    .then(|| self.render_install_card(cx)),
+                            )
                             .child(self.render_traffic(cx))
-                            .child(self.render_service_card(cx))
-                            .child(self.render_check_card(cx)),
+                            .children(installed.then(|| self.render_service_card(cx)))
+                            .children(installed.then(|| self.render_check_card(cx))),
                     )
                     .overflow_y_scrollbar(),
             )
@@ -523,4 +692,15 @@ impl ZapretHub {
             )
             .into_any_element()
     }
+}
+
+fn install_temp_dir() -> PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "zapret-hub-install-{}-{unique}",
+        std::process::id()
+    ))
 }

@@ -1,6 +1,9 @@
 use crate::prelude::*;
 use crate::*;
 
+/// Default strategy repository used by the Strategies tab.
+pub const DEFAULT_STRATEGY_REPO: &str = "https://github.com/Jexelus/zapret-hub-strategies";
+
 /// Loads every `*.strategy` file in `dir`, sorted by file name.
 ///
 /// Files that cannot be read or parsed are skipped, and the first strategy wins

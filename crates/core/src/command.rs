@@ -160,6 +160,30 @@ impl ServiceOutcome {
     }
 }
 
+/// Runs a command with root privileges.
+///
+/// Tries passwordless `sudo -n` first and falls back to `pkexec`, so callers do
+/// not leave a blocking polkit prompt in the background.
+pub fn run_privileged<R: CommandRunner>(
+    runner: &R,
+    program: &str,
+    args: &[&str],
+) -> CommandOutcome {
+    let mut sudo_args = Vec::with_capacity(args.len() + 2);
+    sudo_args.push("-n");
+    sudo_args.push(program);
+    sudo_args.extend_from_slice(args);
+    let sudo = runner.run("sudo", &sudo_args);
+    if sudo.success {
+        return sudo;
+    }
+
+    let mut pkexec_args = Vec::with_capacity(args.len() + 1);
+    pkexec_args.push(program);
+    pkexec_args.extend_from_slice(args);
+    runner.run("pkexec", &pkexec_args)
+}
+
 /// Runs `systemctl <action> <engine.service>` through `runner`.
 ///
 /// The outcome is returned instead of panicking so the UI can report failures,
@@ -192,14 +216,11 @@ pub fn control_service_privileged<R: CommandRunner>(
     engine: &Engine,
     action: ServiceAction,
 ) -> ServiceOutcome {
-    let verb = action.verb();
-    let service = engine.service.as_str();
-    let sudo = runner.run("sudo", &["-n", "systemctl", verb, service]);
-    let result = if sudo.success {
-        sudo
-    } else {
-        runner.run("pkexec", &["systemctl", verb, service])
-    };
+    let result = run_privileged(
+        runner,
+        "systemctl",
+        &[action.verb(), engine.service.as_str()],
+    );
     ServiceOutcome {
         action,
         service: engine.service.clone(),

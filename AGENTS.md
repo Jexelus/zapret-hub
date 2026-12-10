@@ -23,7 +23,8 @@ MTProto WebSocket-прокси `tg-ws-proxy` для Telegram.
 - `crates/core/` (`zapret-hub-core`) — логика без зависимостей от GPUI по
   модулям: `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme`, `telegram`; unit-тесты — в `tests/` (по модулям, общие
+  `tray`/`theme`, `telegram` и `install`; unit-тесты — в `tests/` (по модулям,
+  общие заглушки в `tests/common.rs`).
   заглушки в `tests/common.rs`).
 - `engines/tg-ws-proxy/` — вендоренный пакет Flowseal `tg-ws-proxy` (MIT),
   который запускает вкладка **Telegram**.

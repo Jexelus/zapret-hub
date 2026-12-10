@@ -15,6 +15,7 @@ mod command;
 mod common;
 mod engine;
 mod hosts;
+mod install;
 mod runtime;
 mod sandbox;
 mod settings;

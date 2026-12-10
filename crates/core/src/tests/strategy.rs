@@ -314,3 +314,33 @@ fn validate_strategy_reports_the_last_error_line() {
     assert!(!result.ok);
     assert_eq!(result.message, "cannot access hostlist file");
 }
+
+#[test]
+fn default_strategy_repo_points_at_the_project_repository() {
+    assert_eq!(
+        DEFAULT_STRATEGY_REPO,
+        "https://github.com/Jexelus/zapret-hub-strategies"
+    );
+}
+
+#[test]
+fn bundled_strategies_are_flowseal_only() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("engines")
+        .join("zapret2")
+        .join("strategies");
+    let strategies = load_strategies(&dir);
+    assert!(!strategies.is_empty());
+    assert!(
+        strategies
+            .iter()
+            .all(|strategy| strategy.id.starts_with("flowseal-"))
+    );
+    assert!(
+        !strategies
+            .iter()
+            .any(|strategy| matches!(strategy.id.as_str(), "default" | "tls-only" | "http-only"))
+    );
+}

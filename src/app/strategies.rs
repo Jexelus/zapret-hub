@@ -227,6 +227,14 @@ impl ZapretHub {
 
     /// Installs the checked preset and restarts the engine service.
     pub(crate) fn apply_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.install_state.is_complete() {
+            self.apply_notice = Some(Notice {
+                ok: false,
+                text: "Install zapret2 first".to_string(),
+            });
+            cx.notify();
+            return;
+        }
         if self.apply_busy || self.sandbox_busy {
             return;
         }

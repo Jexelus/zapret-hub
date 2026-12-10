@@ -49,8 +49,9 @@ The **Engine settings** tab is the main dashboard:
 
 The **Strategies** tab shows one card per preset:
 
-- 27 bundled presets (three from upstream zapret2 and 24 from Flowseal), plus a
-  git repository loader that clones or updates a remote set into the user cache;
+- 24 bundled Flowseal presets, plus a git repository loader that points at
+  [`Jexelus/zapret-hub-strategies`](https://github.com/Jexelus/zapret-hub-strategies)
+  by default and updates the set in the user cache;
 - every card has its own **Check** button that runs the preset against the target
   endpoints in an isolated network namespace. The result opens a modal with
   every probe, whose **Switch to strategy** button installs the preset and
@@ -111,6 +112,19 @@ Other engines can be added as `engines/<id>/engine.conf`; select one with
 `ZAPRET_HUB_ENGINE=<id>`, or point `ZAPRET_HUB_ENGINE_DIR` at another bundle
 directory. See [`engines/README.md`](engines/README.md) for the manifest format.
 
+When zapret2 is not installed, the **Engine settings** tab shows an installation
+card. **Install zapret2**:
+
+- copies the bundled runtime (`nfqws2`, blobs, Lua helpers and lists) to
+  `/opt/zapret2`;
+- installs the upstream init scripts and the `zapret2.service` unit;
+- generates `/opt/zapret2/config` from the `flowseal-general-alt` preset and
+  detects the WAN interface from the default route;
+- enables and starts the service (through `sudo -n` or `pkexec`).
+
+An existing `/opt/zapret2/config` is never overwritten. If the installation is
+incomplete (binary, config or unit missing), the same card offers to repair it.
+
 ## Bundled strategies
 
 `engines/zapret2/strategies/*.strategy` holds the strategy presets shown in the
@@ -118,24 +132,23 @@ app. Each file is a small `key = value` manifest; a trailing `\` continues a
 long value on the next line:
 
 ```ini
-id = tls-only
-name = TLS only
-description = HTTPS desynchronization from the upstream default set
-args = --filter-tcp=443 --filter-l7=tls <HOSTLIST> --payload=tls_client_hello \
-    --lua-desync=fake:blob=fake_default_tls:tcp_md5:tcp_seq=-10000 \
-    --lua-desync=multidisorder:pos=1,midsld
+id = flowseal-general-alt
+name = Flowseal ALT
+description = Profile set from Flowseal's general (ALT).bat
+args = --lua-init=@<LUA>/blobs.lua --lua-init=@<LUA>/zapret-lib.lua \
+    --filter-tcp=443 --hostlist=<LISTS>/list-general.txt \
+    --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls
 ```
 
-There are two groups of presets:
-
-- `default`, `tls-only`, `http-only` — taken from the upstream zapret2
-  `config.default`;
-- 24 `flowseal-general*` presets — all the `general*.bat` profile sets from
-  [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
-  (General, ALT, ALT2–ALT14, EXP, Fake TLS Auto, Simple Fake and their
-  variants). Windows-only `--wf-*` filters and game-filter profiles were
-  removed, and list/Lua paths use the `<LISTS>`, `<LUA>` and `<BIN>`
-  placeholders.
+24 `flowseal-general*` presets are bundled — all the `general*.bat` profile sets
+from
+[Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
+(General, ALT, ALT2–ALT14, EXP, Fake TLS Auto, Simple Fake and their variants).
+Windows-only `--wf-*` filters and game-filter profiles were removed, and
+list/Lua paths use the `<LISTS>`, `<LUA>` and `<BIN>` placeholders. The starter
+`default`, `tls-only` and `http-only` presets were removed because they did not
+work correctly. The current set is loaded and updated from
+[Jexelus/zapret-hub-strategies](https://github.com/Jexelus/zapret-hub-strategies).
 
 The same directory layout also ships Flowseal's host lists (`lists/`), Lua
 helpers and fake-packet blobs (`lua/`, `bin/`) and the default target list
@@ -145,12 +158,15 @@ documented in [`engines/README.md`](engines/README.md) and
 
 ### Loading strategies from git
 
-The **Strategies** card accepts a git repository URL. The app clones it shallowly
+The **Strategies** card is prefilled with
+`https://github.com/Jexelus/zapret-hub-strategies`. The app clones it shallowly
 into `$XDG_CACHE_HOME/zapret-hub/strategies` (or `~/.cache/...`), or resets an
-existing checkout to the remote tip on later loads. Strategy files are read from
-`strategies/` when that directory exists, otherwise from the repository root.
-Repository presets override bundled presets with the same id; the rest of the
-bundled set stays available.
+existing checkout to the remote tip on later loads. On startup it reads the
+already cloned cache without touching the network, so an update survives
+restarts; **Load** refreshes it. Strategy files are read from `strategies/` when
+that directory exists, otherwise from the repository root. Repository presets
+override bundled presets with the same id; the rest of the bundled set stays
+available.
 
 ## Target checks
 
@@ -304,8 +320,8 @@ GPUI, so it is slow).
 - `crates/core/` (`zapret-hub-core`) — GPUI-free logic split into modules:
   `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme` and `telegram`, with the unit tests split across `tests/` by
-  module (shared stubs live in `tests/common.rs`).
+  `tray`/`theme`, `telegram` and `install`, with the unit tests split across
+  `tests/` by module (shared stubs live in `tests/common.rs`).
 - `engines/` — bundled DPI engines, their manifests, strategy presets, lists
   and check targets (default: `zapret2`), plus the vendored `tg-ws-proxy`
   package used by the Telegram tab.

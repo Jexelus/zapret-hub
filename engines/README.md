@@ -18,6 +18,10 @@ engines/
     check/targets.txt    default endpoints for target checks
     check/run-strategy.sh isolated strategy check runner
     check/apply-strategy.sh installs a checked strategy and restarts the unit
+    install/
+      install.sh          root installer for /opt/zapret2 and the systemd unit
+      config.template     clean zapret2 config with @IFACE_WAN@/@NFQWS2_OPT@
+      common/ init.d/ files/  vendored upstream init and firewall helpers
     LICENSE              upstream MIT license
     LICENSE-flowseal.txt Flowseal MIT license
     SOURCE.md            upstream version, artifact and SHA256
@@ -84,12 +88,15 @@ plain paths, not placeholders.
 
 ### Bundled presets
 
-- `default.strategy`, `tls-only.strategy`, `http-only.strategy` — the upstream
-  `config.default` profile set;
 - `flowseal-general*.strategy` — all 24 `general*.bat` profile sets from
   [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
   (MIT). The provenance and the exact list of adaptations are in
   [`zapret2/SOURCE-flowseal.md`](zapret2/SOURCE-flowseal.md).
+
+The upstream `default`, `tls-only` and `http-only` starter presets were removed
+because they did not work correctly. The maintained set lives in
+[`Jexelus/zapret-hub-strategies`](https://github.com/Jexelus/zapret-hub-strategies)
+and is loaded or updated from there.
 
 Every preset can be checked from its card. `check/run-strategy.sh` copies the
 engine runtime to a temporary directory, runs the preset in a throwaway network
@@ -97,10 +104,23 @@ namespace with its own NFQUEUE, and probes the targets from
 `check/targets.txt`. The host's running strategy is bypassed by marking the
 sandbox subnet, so checking a preset does not disturb it.
 
-The app also loads strategy sets from git. A repository may keep `*.strategy`
-files at its root or in a `strategies/` subdirectory; the subdirectory wins when
-it exists. Remote presets override bundled presets with the same id, and the
-rest of the bundled set stays available.
+The app also loads strategy sets from git. The Strategies tab is prefilled with
+`https://github.com/Jexelus/zapret-hub-strategies`. A repository may keep
+`*.strategy` files at its root or in a `strategies/` subdirectory; the
+subdirectory wins when it exists. Remote presets override bundled presets with
+the same id, and the rest of the bundled set stays available. The cached
+checkout is read at startup, so updates survive restarts.
+
+## Installing zapret2
+
+When no system installation is found, the **Engine settings** tab offers to
+install the bundled runtime. `install/install.sh` copies the upstream
+`common/`, `init.d/` and `files/` helpers, the `nfqws2` binary and its blobs,
+the Lua helpers and the lists into `/opt/zapret2`, then writes a config from
+`install/config.template` with the detected WAN interface and the expanded
+`flowseal-general-alt` arguments. An existing config is kept. The script then
+installs `/etc/systemd/system/zapret2.service`, enables it and starts the
+service. It runs as root through `sudo -n`, falling back to `pkexec`.
 
 After a single-strategy check the app shows every probe in a modal. **Switch to
 strategy** runs `check/apply-strategy.sh`, which:
@@ -180,7 +200,7 @@ matching upstream artifact for another architecture.
 ## Current scope
 
 Only the engine binary, its manifest, the strategy presets and their supporting
-lists/Lua/blobs are bundled. zapret2 configs and the systemd unit still come
-from a normal zapret2 installation (by default `/opt/zapret2`). A checked preset
-can be applied to the live service through `check/apply-strategy.sh`; the
-previous config is kept as a timestamped `.bak` file next to it.
+lists/Lua/blobs are bundled. The app can install the runtime and the systemd unit
+itself (see above); a checked preset can be applied to the live service through
+`check/apply-strategy.sh`, and the previous config is kept as a timestamped
+`.bak` file next to it.
