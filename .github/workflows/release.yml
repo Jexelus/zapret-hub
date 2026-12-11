@@ -32,7 +32,7 @@ jobs:
             libxcb1-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
@@ -48,7 +48,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Package
-        run: ./scripts/package-release.sh "${GITHUB_REF_NAME#v}" dist
+        run: sh ./engines/scripts/package-release.sh "${GITHUB_REF_NAME#v}" dist
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:

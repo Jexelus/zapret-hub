@@ -32,6 +32,8 @@ impl ZapretHub {
             TrayAction::Open => {
                 let _ = cx.update_window(self.window_handle, |_, window, _| {
                     window.activate_window();
+                    #[cfg(windows)]
+                    show_window(window);
                 });
                 show_window_from_hyprland_tray(self.hidden_workspace.clone());
             }

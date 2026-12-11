@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
+
 #[test]
 fn settings_roundtrip_and_defaults() {
     assert!(AppSettings::default().close_to_tray);
@@ -22,6 +25,7 @@ fn settings_roundtrip_and_defaults() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[cfg(unix)]
 #[test]
 fn instance_listener_allows_only_one_primary() {
     let path = std::env::temp_dir().join(format!(
@@ -44,6 +48,7 @@ fn instance_listener_allows_only_one_primary() {
     assert!(!path.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn instance_listener_replaces_a_stale_socket() {
     let path =
@@ -58,6 +63,30 @@ fn instance_listener_replaces_a_stale_socket() {
     };
     drop(primary);
     let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn named_instance_allows_only_one_primary() {
+    let suffix = format!("{}-{}", std::process::id(), line!());
+    let mutex = format!("Local\\zapret-hub-test-mutex-{suffix}");
+    let event = format!("Local\\zapret-hub-test-event-{suffix}");
+
+    let primary = match InstanceListener::acquire_named(&mutex, &event).unwrap() {
+        InstanceAcquire::Primary(listener) => listener,
+        InstanceAcquire::Secondary => panic!("first acquire must be primary"),
+    };
+    assert!(matches!(
+        InstanceListener::acquire_named(&mutex, &event).unwrap(),
+        InstanceAcquire::Secondary
+    ));
+    assert!(primary.wait_for_show());
+    drop(primary);
+
+    assert!(matches!(
+        InstanceListener::acquire_named(&mutex, &event).unwrap(),
+        InstanceAcquire::Primary(_)
+    ));
 }
 
 #[test]
@@ -131,6 +160,32 @@ fn parse_hypr_workspace_name_reads_json() {
         Some("special:magic")
     );
     assert_eq!(parse_hypr_workspace_name("garbage"), None);
+}
+
+#[test]
+fn tray_icon_ico_has_a_single_32bit_entry() {
+    let ico = tray_icon_ico();
+    let size = TRAY_ICON_SIZE;
+    let xor_size = (size * size * 4) as usize;
+    let mask_row = (size.div_ceil(32) * 4) as usize;
+    let mask_size = mask_row * size as usize;
+    let image_size = 40 + xor_size + mask_size;
+
+    assert_eq!(&ico[0..6], &[0, 0, 1, 0, 1, 0]);
+    assert_eq!(ico[6], size as u8);
+    assert_eq!(ico[7], size as u8);
+    assert_eq!(u16::from_le_bytes([ico[10], ico[11]]), 1);
+    assert_eq!(u16::from_le_bytes([ico[12], ico[13]]), 32);
+    assert_eq!(
+        u32::from_le_bytes([ico[14], ico[15], ico[16], ico[17]]),
+        image_size as u32
+    );
+    assert_eq!(u32::from_le_bytes([ico[18], ico[19], ico[20], ico[21]]), 22);
+    assert_eq!(ico.len(), 22 + image_size);
+
+    let image = &ico[22..];
+    assert_eq!(&image[8..12], &((size as i32) * 2).to_le_bytes());
+    assert!(image.windows(4).any(|px| px == [94, 197, 34, 255]));
 }
 
 #[test]

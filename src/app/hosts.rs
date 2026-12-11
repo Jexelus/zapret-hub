@@ -48,7 +48,10 @@ impl ZapretHub {
                 self.hosts_notice = Some(Notice {
                     ok: mirrored.is_ok(),
                     text: match mirrored {
-                        Ok(Some(_)) => format!("Saved {path_label} · restart zapret2 to apply"),
+                        Ok(Some(_)) => format!(
+                            "Saved {path_label} · restart {} to apply",
+                            self.engine.service
+                        ),
                         Ok(None) => format!("Saved {path_label}"),
                         Err(err) => {
                             format!("Saved {path_label} · installed copy not updated: {err}")

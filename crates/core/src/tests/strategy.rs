@@ -78,6 +78,27 @@ fn merge_strategies_prefers_primary_and_keeps_unique_fallbacks() {
 }
 
 #[test]
+fn merge_strategies_for_platform_prefers_bundled_on_windows() {
+    let mut bundled = strategy("tls");
+    bundled.args = "--wf-tcp-out=443 --new --name=bundled".to_string();
+    let mut repository = strategy("tls");
+    repository.args = "--new --name=repository".to_string();
+
+    let windows = merge_strategies_for_platform(
+        Platform::Windows,
+        vec![bundled.clone()],
+        vec![repository.clone()],
+    );
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].args, bundled.args);
+
+    let linux =
+        merge_strategies_for_platform(Platform::Linux, vec![bundled], vec![repository.clone()]);
+    assert_eq!(linux.len(), 1);
+    assert_eq!(linux[0].args, repository.args);
+}
+
+#[test]
 fn strategy_cache_root_prefers_xdg_then_home() {
     assert_eq!(
         resolve_strategy_cache_root(Some(Path::new("/xdg")), Some(Path::new("/home/u"))),
@@ -183,6 +204,99 @@ fn strategy_repo_search_dir_prefers_nested_strategies_directory() {
 }
 
 #[test]
+fn active_strategy_reads_the_windows_args_record() {
+    let root = std::env::temp_dir().join(format!(
+        "zapret-hub-active-windows-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let engine = Engine::system_winws_at(root.clone());
+    let strategy = Strategy {
+        id: "win".into(),
+        name: "Windows".into(),
+        description: String::new(),
+        args: "--wf-tcp-out=80,443 --name=\"Domain Quic\"".into(),
+    };
+
+    write_strategy_args_file(&engine.config, &strategy, &engine).unwrap();
+    let active = read_active_strategy(&engine, std::slice::from_ref(&strategy)).unwrap();
+    assert_eq!(active.matched.as_deref(), Some("win"));
+    assert_eq!(active.name, "Windows");
+
+    assert_eq!(parse_args_file("\n a\n b\n"), Some("a b".to_string()));
+    assert_eq!(parse_args_file("\n\n"), None);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn windows_bundle_ships_winws_presets_and_runtime_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("engines")
+        .join("zapret2-windows");
+    let strategies = load_strategies(&root.join("strategies"));
+
+    assert!(strategies.len() >= 24, "expected the Flowseal preset set");
+    assert!(
+        strategies
+            .iter()
+            .any(|strategy| strategy.id == DEFAULT_INSTALL_STRATEGY)
+    );
+    for strategy in &strategies {
+        assert!(
+            strategy.args.starts_with("--wf-tcp-out="),
+            "{} lacks --wf-tcp-out",
+            strategy.id
+        );
+        assert!(
+            strategy.args.contains("--wf-udp-out="),
+            "{} lacks --wf-udp-out",
+            strategy.id
+        );
+    }
+
+    let engine = Engine::load_from_dir(&root).unwrap();
+    assert_eq!(engine.platform, Platform::Windows);
+    assert_eq!(engine.service, "zapret");
+    assert_eq!(engine.process, "winws2.exe");
+    assert_eq!(engine.version_file, Some(root.join("version.txt")));
+    for strategy in &strategies {
+        let args = windows_strategy_args(&engine, strategy).unwrap();
+        assert!(
+            args.iter().any(|arg| arg.starts_with("--wf-tcp-out=")),
+            "{} lost --wf-tcp-out",
+            strategy.id
+        );
+        assert!(
+            args.iter().any(|arg| arg.starts_with("--wf-udp-out=")),
+            "{} lost --wf-udp-out",
+            strategy.id
+        );
+        assert!(
+            args.iter().all(|arg| !arg.trim().is_empty()),
+            "{} produced an empty argument",
+            strategy.id
+        );
+    }
+    assert!(root.join("version.txt").is_file());
+    assert!(root.join("bin/winws2.exe").is_file());
+    assert!(root.join("bin/WinDivert.dll").is_file());
+    assert!(root.join("bin/WinDivert64.sys").is_file());
+
+    #[cfg(windows)]
+    {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        assert_eq!(
+            engine.config,
+            local.join("zapret-hub").join("strategy.args")
+        );
+    }
+}
+
+#[test]
 fn strategy_manifest_joins_backslash_continuations() {
     let parsed = Strategy::from_manifest(
         "id = wrapped\nargs = --filter-tcp=80 \\\n    --lua-desync=fake --new\n",
@@ -197,7 +311,15 @@ fn strategy_manifest_joins_backslash_continuations() {
 fn strategy_expand_args_replaces_engine_placeholders() {
     let engine = custom_engine();
     let args = "--lua-init=@<LUA>/blobs.lua --hostlist=<LISTS>/g.txt --blob=<BIN>/x.bin --x=<ENGINE> <HOSTLIST> <HOSTLIST_NOAUTO>";
-    let expanded = "--lua-init=@/bundle/engines/custom/lua/blobs.lua --hostlist=/bundle/engines/custom/lists/g.txt --blob=/bundle/engines/custom/bin/x.bin --x=/bundle/engines/custom --hostlist=/bundle/engines/custom/lists/list-general.txt --hostlist=/bundle/engines/custom/lists/list-general.txt";
+    let root = &engine.root;
+    let hostlist = root.join("lists/list-general.txt").display().to_string();
+    let expanded = format!(
+        "--lua-init=@{}/blobs.lua --hostlist={}/g.txt --blob={}/x.bin --x={} --hostlist={hostlist} --hostlist={hostlist}",
+        root.join("lua").display(),
+        root.join("lists").display(),
+        root.join("bin").display(),
+        root.display(),
+    );
 
     assert_eq!(expand_strategy_args(args, &engine), expanded);
 
@@ -238,8 +360,11 @@ fn active_strategy_matches_preset_or_reports_custom() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = root.join("config");
-    let engine =
-        Engine::from_manifest("id = t\nservice = t\nprocess = t\nbinary = bin/t\n", &root).unwrap();
+    let engine = Engine::from_manifest(
+        "platform = linux\nid = t\nservice = t\nprocess = t\nbinary = bin/t\n",
+        &root,
+    )
+    .unwrap();
     let strategies = vec![Strategy {
         id: "default".into(),
         name: "Default".into(),
@@ -279,6 +404,14 @@ fn split_args_honours_quotes() {
     );
     assert_eq!(split_args("'one two'"), vec!["one two"]);
     assert_eq!(split_args("a\\ b"), vec!["a b"]);
+    assert_eq!(
+        split_args(r"--lua-init=@C:\zapret\lua\blobs.lua --name=Domain"),
+        vec![r"--lua-init=@C:\zapret\lua\blobs.lua", "--name=Domain"]
+    );
+    assert_eq!(
+        split_args(r#"--hostlist="C:\Program Files\zapret\list.txt""#),
+        vec![r"--hostlist=C:\Program Files\zapret\list.txt"]
+    );
 }
 
 #[test]
@@ -299,7 +432,7 @@ fn validate_strategy_runs_the_engine_in_dry_run() {
 
     let calls = runner.calls.borrow();
     let (program, args) = &calls[0];
-    assert_eq!(program, "/bundle/engines/custom/bin/customd");
+    assert_eq!(program, &engine.binary.to_string_lossy().into_owned());
     assert_eq!(args[0], "--dry-run");
     assert_eq!(args[1], format!("--qnum={VALIDATION_QUEUE}"));
     assert!(args.contains(&"--name=Domain Quic".to_string()));

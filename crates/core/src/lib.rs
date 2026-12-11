@@ -1,15 +1,18 @@
 //! GPUI-free core of zapret-hub.
 //!
 //! Everything that can be reasoned about without opening a window lives here:
-//! parsing `systemctl` / `pgrep` output, assembling [`ZapretStatus`] and
-//! formatting the labels shown in the UI. Keeping this crate free of GPUI
-//! dependencies makes the logic unit-testable with a plain `cargo test`.
+//! parsing `systemctl` / `pgrep` output on Linux and `tasklist` output on
+//! Windows, assembling [`ZapretStatus`] and formatting the labels shown in the
+//! UI. Keeping this crate free of GPUI dependencies makes the logic
+//! unit-testable with a plain `cargo test` on either platform.
 //!
 //! Command execution goes through the [`CommandRunner`] trait, so tests can
 //! substitute canned output instead of touching the real system.
 //!
 //! The crate is split by concern:
 //!
+//! - `platform` / `paths` — host platform selection and per-platform app
+//!   directories;
 //! - `engine` / `manifest` / `runtime` — engine manifests, discovery and the
 //!   installed runtime layout;
 //! - `command` / `status` / `traffic` — external commands, status probing and
@@ -21,6 +24,7 @@
 //!   socket, the tray menu model and UI tabs;
 //! - `telegram` — the bundled MTProto proxy configuration.
 
+mod autostart;
 mod catalog;
 mod checks;
 mod command;
@@ -29,6 +33,8 @@ mod hosts;
 mod install;
 mod instance;
 mod manifest;
+mod paths;
+mod platform;
 mod prelude;
 mod runtime;
 mod sandbox;
@@ -45,6 +51,7 @@ mod tests;
 
 use std::time::Duration;
 
+pub use autostart::*;
 pub use catalog::*;
 pub use checks::*;
 pub use command::*;
@@ -52,6 +59,8 @@ pub use engine::*;
 pub use hosts::*;
 pub use install::*;
 pub use instance::*;
+pub use paths::*;
+pub use platform::*;
 pub use runtime::*;
 pub use sandbox::*;
 pub use settings::*;

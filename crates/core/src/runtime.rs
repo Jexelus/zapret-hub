@@ -57,7 +57,7 @@ pub fn copy_engine_runtime(engine: &Engine, root: &Path) -> Result<Engine, Strin
     }
 
     std::fs::create_dir_all(root).map_err(|err| err.to_string())?;
-    let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
+    set_unix_mode(root, 0o755);
 
     let copy = engine_at_root(engine, root);
     copy_tree(&bin_src, &copy.root.join("bin"))?;
@@ -72,6 +72,19 @@ pub fn copy_engine_runtime(engine: &Engine, root: &Path) -> Result<Engine, Strin
 
 /// Writes one strategy's expanded arguments, one per line.
 pub fn write_strategy_args(dir: &Path, strategy: &Strategy, engine: &Engine) -> Result<(), String> {
+    write_strategy_args_file(&dir.join(format!("{}.args", strategy.id)), strategy, engine)
+}
+
+/// Writes one strategy's expanded arguments to an exact path.
+///
+/// The file is the Windows service-strategy record and the input of
+/// [`parse_args_file`]. Callers validate the id and arguments the same way the
+/// sandbox does.
+pub fn write_strategy_args_file(
+    path: &Path,
+    strategy: &Strategy,
+    engine: &Engine,
+) -> Result<(), String> {
     if !safe_strategy_id(&strategy.id) {
         return Err("unsafe strategy id".to_string());
     }
@@ -92,7 +105,10 @@ pub fn write_strategy_args(dir: &Path, strategy: &Strategy, engine: &Engine) -> 
         body.push_str(arg);
         body.push('\n');
     }
-    std::fs::write(dir.join(format!("{}.args", strategy.id)), body).map_err(|err| err.to_string())
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    std::fs::write(path, body).map_err(|err| err.to_string())
 }
 pub(crate) fn safe_strategy_id(id: &str) -> bool {
     !id.is_empty()
@@ -103,9 +119,25 @@ pub(crate) fn safe_strategy_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
 }
 
+/// Applies a Unix permission mode when the host supports it.
+///
+/// Windows has no executable bits; `std::fs::copy` already produces files that
+/// can be launched based on their extension.
+pub(crate) fn set_unix_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
+
 pub(crate) fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(|err| format!("{}: {err}", dest.display()))?;
-    let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755));
+    set_unix_mode(dest, 0o755);
 
     let entries = std::fs::read_dir(src).map_err(|err| format!("{}: {err}", src.display()))?;
     for entry in entries {
@@ -118,12 +150,15 @@ pub(crate) fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
         } else if kind.is_file() {
             std::fs::copy(entry.path(), &target)
                 .map_err(|err| format!("{}: {err}", target.display()))?;
-            let executable = entry
-                .metadata()
-                .map(|meta| meta.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false);
-            let mode = if executable { 0o755 } else { 0o644 };
-            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let executable = entry
+                    .metadata()
+                    .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false);
+                set_unix_mode(&target, if executable { 0o755 } else { 0o644 });
+            }
         }
     }
     Ok(())

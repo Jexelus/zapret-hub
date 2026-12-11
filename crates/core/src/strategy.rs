@@ -90,19 +90,27 @@ impl Strategy {
 /// `engine`.
 pub fn expand_strategy_args(args: &str, engine: &Engine) -> String {
     let root = engine.root.to_string_lossy();
-    let hostlist = format!("--hostlist={root}/lists/list-general.txt");
+    let lists = engine.root.join("lists").to_string_lossy().into_owned();
+    let lua = engine.root.join("lua").to_string_lossy().into_owned();
+    let bin = engine.root.join("bin").to_string_lossy().into_owned();
+    let hostlist = format!(
+        "--hostlist={}",
+        engine.root.join("lists/list-general.txt").display()
+    );
     args.replace("<ENGINE>", &root)
-        .replace("<LISTS>", &format!("{root}/lists"))
-        .replace("<LUA>", &format!("{root}/lua"))
-        .replace("<BIN>", &format!("{root}/bin"))
+        .replace("<LISTS>", &lists)
+        .replace("<LUA>", &lua)
+        .replace("<BIN>", &bin)
         .replace("<HOSTLIST_NOAUTO>", &hostlist)
         .replace("<HOSTLIST>", &hostlist)
 }
 
-/// Splits a shell-like option string into arguments.
+/// Splits an option string into arguments.
 ///
 /// Whitespace separates arguments; double and single quotes group text and are
-/// removed, and a backslash escapes the next character outside single quotes.
+/// removed. A backslash escapes whitespace, a quote or another backslash;
+/// other backslashes are kept literally, so Windows paths survive instead of
+/// losing their separators.
 pub fn split_args(args: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut current = String::new();
@@ -111,11 +119,16 @@ pub fn split_args(args: &str) -> Vec<String> {
     let mut chars = args.chars().peekable();
 
     while let Some(ch) = chars.next() {
+        let backslash_escape = ch == '\\'
+            && chars
+                .peek()
+                .is_some_and(|next| next.is_whitespace() || matches!(next, '"' | '\'' | '\\'));
+
         match quote {
             Some(active) => {
                 if ch == active {
                     quote = None;
-                } else if ch == '\\' && active == '"' {
+                } else if backslash_escape && active == '"' {
                     if let Some(next) = chars.next() {
                         current.push(next);
                     }
@@ -134,7 +147,7 @@ pub fn split_args(args: &str) -> Vec<String> {
                     quote = Some(ch);
                     has_current = true;
                 }
-                '\\' => {
+                '\\' if backslash_escape => {
                     if let Some(next) = chars.next() {
                         current.push(next);
                     }
@@ -265,25 +278,50 @@ pub fn parse_nfqws2_opt(text: &str) -> Option<String> {
     }
 }
 
+/// Joins a Windows strategy record (one argument per line) into a string.
+///
+/// Blank lines are ignored. Returns `None` when the file has no arguments.
+pub fn parse_args_file(text: &str) -> Option<String> {
+    let args: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if args.is_empty() {
+        None
+    } else {
+        Some(args.join(" "))
+    }
+}
+
 /// Reads the configured strategy and matches it against the known presets.
 ///
-/// Both the raw preset arguments (with `<HOSTLIST>` placeholders) and the
-/// expanded arguments are compared, so a config written by either path is
-/// recognised. A config that matches nothing is reported as a custom strategy.
+/// Linux reads `NFQWS2_OPT` from the zapret2 config, while Windows reads the
+/// one-argument-per-line service record. Both the raw preset arguments (with
+/// placeholders) and the expanded arguments are compared, so a config written
+/// by either path is recognised. A config that matches nothing is reported as
+/// a custom strategy.
 pub fn read_active_strategy(engine: &Engine, strategies: &[Strategy]) -> Option<ActiveStrategy> {
     let text = std::fs::read_to_string(&engine.config).ok()?;
-    let args = parse_nfqws2_opt(&text)?;
+    let args = match engine.platform {
+        Platform::Linux => parse_nfqws2_opt(&text)?,
+        Platform::Windows => parse_args_file(&text)?,
+    };
     let normalized = normalize_args(&args);
     if normalized.is_empty() {
         return None;
     }
 
     let profiles = normalized.matches("--new").count() + 1;
-    let installed = engine_at_root(engine, &strategy_install_root(engine));
+    let installed = (engine.platform == Platform::Linux)
+        .then(|| engine_at_root(engine, &strategy_install_root(engine)));
     for strategy in strategies {
+        let installed_matches = installed
+            .as_ref()
+            .is_some_and(|engine| normalized == normalize_args(&strategy.expand_args(engine)));
         if normalized == normalize_args(&strategy.args)
             || normalized == normalize_args(&strategy.expand_args(engine))
-            || normalized == normalize_args(&strategy.expand_args(&installed))
+            || installed_matches
         {
             return Some(ActiveStrategy {
                 name: strategy.name.clone(),

@@ -236,18 +236,24 @@ impl ZapretHub {
         if self.install_busy || (self.install_state.is_complete() && !retry) {
             return;
         }
-
         let engine = self.engine.clone();
         self.install_busy = true;
         self.install_notice = Some(Notice {
             ok: true,
-            text: "Installing zapret2…".to_string(),
+            text: if engine.platform == Platform::Windows {
+                "Installing the zapret service…".to_string()
+            } else {
+                "Installing zapret2…".to_string()
+            },
         });
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    if engine.platform == Platform::Windows {
+                        return install_windows_zapret2(&SystemCommands, &engine);
+                    }
                     let dir = install_temp_dir();
                     let result = write_default_strategy_args(&engine, &dir)
                         .and_then(|args| install_zapret2(&SystemCommands, &engine, &args));
@@ -264,7 +270,11 @@ impl ZapretHub {
                         view.status = ZapretStatus::read(&view.engine);
                         view.install_notice = Some(Notice {
                             ok: true,
-                            text: "zapret2 installed and started".to_string(),
+                            text: if view.engine.platform == Platform::Windows {
+                                "zapret service installed and started".to_string()
+                            } else {
+                                "zapret2 installed and started".to_string()
+                            },
                         });
                     }
                     Err(err) => {
@@ -286,18 +296,40 @@ impl ZapretHub {
     pub(crate) fn render_install_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
+        let windows = self.engine.platform == Platform::Windows;
         let base = system_base_dir(&self.engine).display().to_string();
-        let install_text = format!(
-            "The bundled engine will be copied to {base}, and {} will be enabled and started.",
-            self.engine.service
-        );
+        let install_text = if windows {
+            format!(
+                "The {} service will be created with the default preset and started. Engine files are read from {}.",
+                self.engine.service,
+                self.engine.root.display()
+            )
+        } else {
+            format!(
+                "The bundled engine will be copied to {base}, and {} will be enabled and started.",
+                self.engine.service
+            )
+        };
+        let privilege_hint = if windows {
+            "Service control asks for administrator rights through UAC."
+        } else {
+            "Requires root access via sudo -n or pkexec."
+        };
         let title = if self.install_state.is_complete() {
             "zapret2 installation failed"
+        } else if windows {
+            "zapret service is not installed"
         } else {
             "zapret2 is not installed"
         };
-        let chip = |label: &'static str, present: bool| {
+        let (binary_label, config_label, unit_label) = if windows {
+            ("winws2.exe", "strategy record", "WinDivert")
+        } else {
+            ("nfqws2", "config", "systemd unit")
+        };
+        let chip = |id: &'static str, label: &'static str, present: bool| {
             div()
+                .id(format!("install-chip-{id}"))
                 .h_flex()
                 .items_center()
                 .gap_1()
@@ -333,11 +365,7 @@ impl ZapretHub {
                             .gap_1()
                             .child(Label::new(title).text_lg().font_medium())
                             .child(Label::new(install_text).text_sm().text_color(muted))
-                            .child(
-                                Label::new("Requires root access via sudo -n or pkexec.")
-                                    .text_xs()
-                                    .text_color(muted),
-                            ),
+                            .child(Label::new(privilege_hint).text_xs().text_color(muted)),
                     )
                     .child(
                         div()
@@ -352,6 +380,8 @@ impl ZapretHub {
                                         "Installing…"
                                     } else if self.install_state.is_complete() {
                                         "Retry installation"
+                                    } else if windows {
+                                        "Install service"
                                     } else {
                                         "Install zapret2"
                                     })
@@ -367,9 +397,9 @@ impl ZapretHub {
                     .w_full()
                     .items_center()
                     .gap_4()
-                    .child(chip("nfqws2", self.install_state.binary))
-                    .child(chip("config", self.install_state.config))
-                    .child(chip("systemd unit", self.install_state.unit)),
+                    .child(chip("binary", binary_label, self.install_state.binary))
+                    .child(chip("config", config_label, self.install_state.config))
+                    .child(chip("unit", unit_label, self.install_state.unit)),
             )
             .children(self.install_notice.iter().map(|notice| {
                 Label::new(notice.text.clone())
@@ -599,8 +629,9 @@ impl ZapretHub {
                 div()
                     .v_flex()
                     .gap_1()
-                    .children(self.check_rows.iter().map(|row| {
+                    .children(self.check_rows.iter().enumerate().map(|(index, row)| {
                         div()
+                            .id(format!("check-row-{index}"))
                             .h_flex()
                             .w_full()
                             .items_center()
@@ -612,16 +643,21 @@ impl ZapretHub {
                                     .min_w_0()
                                     .child(Label::new(row.name.clone()).text_xs()),
                             )
-                            .child(self.check_cell(row.http, cx))
-                            .child(self.check_cell(row.tls12, cx))
-                            .child(self.check_cell(row.tls13, cx))
+                            .child(self.check_cell("http", row.http, cx))
+                            .child(self.check_cell("tls12", row.tls12, cx))
+                            .child(self.check_cell("tls13", row.tls13, cx))
                             .child(self.ping_cell(row.ping, cx))
                     })),
             )
             .into_any_element()
     }
 
-    pub(crate) fn check_cell(&self, status: Option<CheckStatus>, cx: &Context<Self>) -> Div {
+    pub(crate) fn check_cell(
+        &self,
+        key: &'static str,
+        status: Option<CheckStatus>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let (text, color) = match status {
             Some(CheckStatus::Ok) => ("OK", cx.theme().success),
             Some(CheckStatus::Ssl) => ("SSL", cx.theme().danger),
@@ -631,6 +667,7 @@ impl ZapretHub {
         };
 
         div()
+            .id(format!("check-cell-{key}"))
             .w(px(58.))
             .child(Label::new(text).text_xs().text_color(color))
     }

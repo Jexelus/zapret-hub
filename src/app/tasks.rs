@@ -24,25 +24,49 @@ pub(crate) fn run_target(target: &CheckTarget) -> TargetRow {
     }
 }
 
-/// Prepares the sandbox and runs `check/run-strategy.sh` with root.
-pub(crate) fn run_sandbox_blocking(
-    engine: Engine,
-    strategies: Vec<Strategy>,
-    targets: Vec<CheckTarget>,
-) -> Result<Vec<SandboxLine>, String> {
-    let script = engine.check_dir().join("run-strategy.sh");
-    if !script.is_file() {
-        return Err(format!("check script not found: {}", script.display()));
-    }
-
-    let dir = std::env::temp_dir().join(format!(
-        "zapret-hub-check-{}-{}",
+fn temp_work_dir(prefix: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0)
-    ));
+    ))
+}
+
+/// Runs a strategy check: the Linux sandbox script or the elevated Windows
+/// script that temporarily stops the service.
+pub(crate) fn run_sandbox_blocking(
+    engine: Engine,
+    strategies: Vec<Strategy>,
+    targets: Vec<CheckTarget>,
+) -> Result<Vec<SandboxLine>, String> {
+    if engine.platform == Platform::Windows {
+        let script = engine.check_dir().join("run-strategy.ps1");
+        if !script.is_file() {
+            return Err(format!("check script not found: {}", script.display()));
+        }
+
+        let dir = temp_work_dir("zapret-hub-check");
+        let inputs = match prepare_windows_check(&engine, &strategies, &targets, &dir) {
+            Ok(inputs) => inputs,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(err);
+            }
+        };
+        let result = run_windows_check(&SystemCommands, &engine, &inputs.dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        return result;
+    }
+
+    let script = engine.check_dir().join("run-strategy.sh");
+    if !script.is_file() {
+        return Err(format!("check script not found: {}", script.display()));
+    }
+
+    let dir = temp_work_dir("zapret-hub-check");
 
     let inputs = match prepare_sandbox(&engine, &strategies, &targets, &dir) {
         Ok(inputs) => inputs,
@@ -92,6 +116,10 @@ pub(crate) fn apply_strategy_blocking(
     engine: Engine,
     strategy: Strategy,
 ) -> Result<String, String> {
+    if engine.platform == Platform::Windows {
+        return apply_windows_strategy(&SystemCommands, &engine, &strategy);
+    }
+
     let script = engine.check_dir().join("apply-strategy.sh");
     if !script.is_file() {
         return Err(format!("apply script not found: {}", script.display()));
@@ -100,14 +128,7 @@ pub(crate) fn apply_strategy_blocking(
     let install_root = strategy_install_root(&engine);
     let system_bin_dir = system_binary_dir(&engine);
 
-    let dir = std::env::temp_dir().join(format!(
-        "zapret-hub-apply-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    ));
+    let dir = temp_work_dir("zapret-hub-apply");
 
     let result = (|| {
         let sandbox = copy_engine_runtime(&engine, &dir.join("engine"))?;
@@ -183,7 +204,7 @@ pub(crate) fn run_tg_setup(
     bundle: &Path,
     log: &Arc<Mutex<LogBuffer>>,
 ) -> Result<(), String> {
-    let use_uv = Command::new("uv")
+    let use_uv = quiet_command("uv")
         .arg("--version")
         .output()
         .map(|output| output.status.success())
@@ -193,7 +214,7 @@ pub(crate) fn run_tg_setup(
             .split_first()
             .ok_or_else(|| "empty setup command".to_string())?;
         push_log(log, format!("$ {program} {}", args.join(" ")));
-        let output = Command::new(program)
+        let output = quiet_command(program)
             .args(args)
             .output()
             .map_err(|err| format!("{program}: {err}"))?;

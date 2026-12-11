@@ -113,9 +113,13 @@ impl ZapretHub {
         };
         self.sandbox_notice = Some(Notice {
             ok: true,
-            text: format!(
-                "Running isolated checks for {total} preset(s) in a temporary network namespace…"
-            ),
+            text: if self.engine.platform == Platform::Windows {
+                format!("Checking {total} preset(s); the zapret service is stopped temporarily…")
+            } else {
+                format!(
+                    "Running isolated checks for {total} preset(s) in a temporary network namespace…"
+                )
+            },
         });
         cx.notify();
 
@@ -391,9 +395,11 @@ impl ZapretHub {
                     .text_color(if notice.ok { muted } else { cx.theme().danger })
             }))
             .child(
-                Label::new(
-                    "Isolated checks use a temporary network namespace; the running service is untouched",
-                )
+                Label::new(if self.engine.platform == Platform::Windows {
+                    "Windows checks stop the zapret service temporarily and ask for administrator rights"
+                } else {
+                    "Isolated checks use a temporary network namespace; the running service is untouched"
+                })
                 .text_xs()
                 .text_color(muted),
             )
@@ -457,9 +463,13 @@ impl ZapretHub {
                 .w_full()
                 .flex_shrink_0()
                 .child(
-                    Label::new("Select a preset to inspect its nfqws2 options")
-                        .text_xs()
-                        .text_color(muted),
+                    Label::new(if self.engine.platform == Platform::Windows {
+                        "Select a preset to inspect its winws2 options"
+                    } else {
+                        "Select a preset to inspect its nfqws2 options"
+                    })
+                    .text_xs()
+                    .text_color(muted),
                 )
                 .into_any_element();
         };
@@ -487,9 +497,13 @@ impl ZapretHub {
                             .text_color(muted),
                     )
                     .child(
-                        Label::new("expanded nfqws2 options")
-                            .text_xs()
-                            .text_color(muted),
+                        Label::new(if self.engine.platform == Platform::Windows {
+                            "expanded winws2 options"
+                        } else {
+                            "expanded nfqws2 options"
+                        })
+                        .text_xs()
+                        .text_color(muted),
                     ),
             )
             .child(

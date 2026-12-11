@@ -1,7 +1,8 @@
 # zapret-hub
 
 A small desktop app (Rust + [GPUI Kit](https://gpui-kit.com)) that manages
-[zapret2](https://github.com/bol-van/zapret2) on Linux.
+[zapret2](https://github.com/bol-van/zapret2) on Linux and Windows (Windows
+support is in progress).
 
 [![CI](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml)
 
@@ -77,21 +78,26 @@ tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) MTProto WebSocket proxy:
   its `/proc` command line and adopted, so `Stop` and `Restart` keep working;
 - the **Connection** card edits host, port, secret and the optional Fake TLS
   domain. Settings are stored in
-  `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf`; `Regenerate secret` creates a new
+  `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf` (`%APPDATA%\zapret-hub\tg-proxy.conf`
+  on Windows); `Regenerate secret` creates a new
   32-character MTProto secret, while `Copy link` and `Open in Telegram` use the
   resulting `tg://proxy` link. Enable the proxy in Telegram → Settings →
   Advanced → Connection type → Proxy, or import the link;
 - `Install dependencies` creates a virtual environment at
-  `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv` (with `uv` when available,
-  otherwise `python3 -m venv`) and installs the vendored `requirements.txt`.
+  `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv`
+  (`%LOCALAPPDATA%\zapret-hub\tg-ws-proxy\venv` on Windows) with `uv` when
+  available, otherwise `python3 -m venv` (`python -m venv` on Windows), and
+  installs the vendored `requirements.txt`.
 
 The proxy works with or without zapret2 running.
 
 The **Settings** tab offers `System`, `Light` and `Dark` themes. The app starts
 in **System** mode, following the desktop's light/dark appearance (including
-appearance changes reported while it is running). It also has a **Close to
-tray** switch: when enabled, closing the window keeps the app running in the
-system tray instead of quitting.
+appearance changes reported while it is running). It also has **Close to tray**
+(keeps the app running in the system tray when the window is closed) and
+**Start with the system** switches; autostart is registered in
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and in
+`$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` on Linux.
 
 ## Run
 
@@ -119,7 +125,53 @@ cd ~/Projects/zapret-hub
 cargo run
 ```
 
-The first build compiles GPUI and its dependencies, so it takes a while.
+The project pins Rust 1.100.0 through `rust-toolchain.toml` (`gpui-pre-macros`
+builds on stable from that version); rustup installs the toolchain
+automatically. The first build compiles GPUI and its dependencies, so it takes
+a while.
+
+## Windows
+
+Windows support is in progress; there are no prebuilt Windows archives yet.
+These parts already work:
+
+- the vendored Flowseal build in `engines/zapret2-windows/`: `winws2.exe`,
+  `cygwin1.dll`, WinDivert, lists, Lua and 24 presets with `--wf-*` filters;
+- status probing through `tasklist` (the `winws2.exe` process); the version is
+  read from `version.txt` because `winws2.exe` requires administrator rights
+  even for `--version`;
+- **Install service** creates the `zapret` service with the default preset;
+- **Switch** updates the service `binPath`, restarts it with a single UAC
+  prompt and restores the previous `strategy.args` on failure;
+- `Start` / `Stop` / `Restart` through `sc.exe` with a UAC elevation prompt;
+- target checks with the Windows `curl` and `ping` flags;
+- strategy checks: an elevated script temporarily stops the service, starts
+  each preset, probes the targets in parallel and restores the service (one
+  UAC prompt);
+- the traffic chart from `GetIfTable2` (all non-loopback interfaces);
+- the notification-area tray with **Open** / Start / Stop / Restart /
+  **Strategies** / Quit and **Close to tray**;
+- autostart at sign-in through
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
+- single instance through a named mutex and event;
+- settings and data under `%APPDATA%\zapret-hub` and
+  `%LOCALAPPDATA%\zapret-hub`.
+
+Limitations:
+
+- a strategy check temporarily stops the `zapret` service and prompts for UAC;
+- the Telegram proxy is tracked only as the app's child process and is not
+  adopted after a restart (Linux scans `/proc` for it).
+
+The `strategy.args` record lives in `%LOCALAPPDATA%\zapret-hub`, so the engine
+bundle itself can stay read-only. See
+[`engines/zapret2-windows/README.md`](engines/zapret2-windows/README.md).
+
+The core logic can be tested on Windows too:
+
+```bash
+cargo test -p zapret-hub-core
+```
 
 ## Bundled engine
 
@@ -273,10 +325,11 @@ returned to its previous workspace when opened again. The preference is stored
 in `$XDG_CONFIG_HOME/zapret-hub/settings`. If the tray host is unavailable the
 setting is ignored and closing the window quits normally.
 
-Only one instance runs at a time. A second launch connects to the existing
-instance's socket (`$XDG_RUNTIME_DIR/zapret-hub-<user>.sock`), asks it to bring
-the window back and exits. On Hyprland the app also uses `hyprctl` to focus its
-window when xdg-activation is denied.
+Only one instance runs at a time. On Linux a second launch connects to the
+existing instance's socket (`$XDG_RUNTIME_DIR/zapret-hub-<user>.sock`), asks it
+to bring the window back and exits. Windows uses a named mutex and auto-reset
+event instead. On Hyprland the app also uses `hyprctl` to focus its window when
+xdg-activation is denied.
 
 ## Current scope
 
@@ -284,11 +337,16 @@ The engine binary, its manifest, the bundled strategy presets and their lists
 are shipped with the app. A checked preset can be applied to the live `nfqws2`
 service (see above); the previous config is backed up next to it.
 
+On Windows the app creates the `zapret` service with the vendored `winws2.exe`,
+switches presets through the service `binPath`, checks them by temporarily
+stopping the service and runs from the notification-area tray.
+
 ## Roadmap
 
 - Stream per-preset progress during `Check all`.
 - Show recent `journalctl -u zapret2` lines.
 - Toggle individual profiles (Discord, QUIC, media ports).
+- Prebuilt Windows archives and binary signing.
 
 ## Credits
 
@@ -301,6 +359,9 @@ service (see above); the previous config is backed up next to it.
   the license are kept in
   [`engines/zapret2/SOURCE-flowseal.md`](engines/zapret2/SOURCE-flowseal.md) and
   [`engines/zapret2/LICENSE-flowseal.txt`](engines/zapret2/LICENSE-flowseal.txt).
+  The Windows build (`winws2.exe`, WinDivert, lists, Lua) lives in
+  [`engines/zapret2-windows/`](engines/zapret2-windows/); the WinDivert license
+  (LGPLv3/GPLv2) is covered by `LICENSE-flowseal.txt` and `SOURCE-flowseal.md`.
 - **Test mechanism** — the target-probing and status classification follow
   Flowseal's `utils/test zapret.ps1`.
 - **Telegram proxy** —
@@ -336,13 +397,15 @@ GPUI, so it is slow).
   `shell.rs` (sidebar and `Render`), `tray_actions.rs`, `tasks.rs` (blocking
   work), `hypr.rs` (Hyprland helpers), `check_modal.rs` (single-strategy result
   modal) and `model.rs`; `prelude.rs` collects the shared imports.
-- `src/tray.rs` — the StatusNotifierItem and DBusMenu adapters used by the
-  desktop tray.
+- `src/tray/` — the system tray: `unix.rs` holds the StatusNotifierItem and
+  DBusMenu adapters, `windows.rs` uses a native `Shell_NotifyIconW` icon with a
+  Win32 popup menu.
 - `crates/core/` (`zapret-hub-core`) — GPUI-free logic split into modules:
-  `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
+  `platform`/`paths`/`engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme`, `telegram` and `install`, with the unit tests split across
-  `tests/` by module (shared stubs live in `tests/common.rs`).
+  `tray`/`theme`/`autostart`, `telegram` and `install`, with the unit tests split
+  across `tests/` by module (shared stubs live in `tests/common.rs`).
 - `engines/` — bundled DPI engines, their manifests, strategy presets, lists
-  and check targets (default: `zapret2`), plus the vendored `tg-ws-proxy`
-  package used by the Telegram tab.
+  and check targets (default: `zapret2`, plus the Windows build in
+  `engines/zapret2-windows`), and the vendored `tg-ws-proxy` package used by the
+  Telegram tab.

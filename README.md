@@ -1,7 +1,8 @@
 # zapret-hub
 
 Небольшое десктопное приложение (Rust + [GPUI Kit](https://gpui-kit.com)) для
-управления [zapret2](https://github.com/bol-van/zapret2) на Linux.
+управления [zapret2](https://github.com/bol-van/zapret2) на Linux и Windows
+(Windows-поддержка в разработке).
 
 [![CI](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml)
 
@@ -72,26 +73,34 @@
 [Flowseal tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy):
 
 - `Start`, `Stop` и `Restart` управляют Python-процессом из вендоренного
-  пакета, его вывод показывается в live-логе. Уже запущенный прокси (например,
-  после перезапуска приложения или падения) находится по командной строке в
-  `/proc` и подхватывается, поэтому `Stop` и `Restart` продолжают работать;
+  пакета, его вывод показывается в live-логе. На Linux уже запущенный прокси
+  (например, после перезапуска приложения или падения) находится по командной
+  строке в `/proc` и подхватывается, поэтому `Stop` и `Restart` продолжают
+  работать. На Windows прокси всегда остаётся дочерним процессом приложения:
+  он добавляется в job object, который завершает его вместе с приложением
+  (включая аварийное), а `Stop` снимает всё дерево процессов через
+  `taskkill /T /F`;
 - карточка **Connection** редактирует host, port, secret и необязательный
   Fake TLS domain. Настройки хранятся в
-  `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf`; `Regenerate secret` создаёт новый
+  `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf` (на Windows —
+  `%APPDATA%\zapret-hub\tg-proxy.conf`); `Regenerate secret` создаёт новый
   32-символьный MTProto secret, а `Copy link` и `Open in Telegram` используют
   получившуюся ссылку `tg://proxy`. Включите прокси в Telegram → Settings →
   Advanced → Connection type → Proxy или импортируйте ссылку;
 - `Install dependencies` создаёт виртуальное окружение в
-  `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv` (через `uv`, если он есть, иначе
-  `python3 -m venv`) и устанавливает вендоренный `requirements.txt`.
+  `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv` (на Windows —
+  `%LOCALAPPDATA%\zapret-hub\tg-ws-proxy\venv`) через `uv`, если он есть, иначе
+  `python3 -m venv` (`python -m venv` на Windows), и устанавливает вендоренный
+  `requirements.txt`.
 
 Прокси работает как вместе с zapret2, так и без него.
 
 Вкладка **Settings** предлагает темы `System`, `Light` и `Dark`. Приложение
 стартует в режиме **System** и следует светлой/тёмной теме рабочего стола (в том
-числе изменениям, приходящим во время работы). Там же переключатель **Close to
-tray**: когда он включён, закрытие окна оставляет приложение работать в системном
-трее.
+числе изменениям, приходящим во время работы). Там же переключатели **Close to
+tray** (закрытие окна оставляет приложение работать в системном трее) и **Start
+with the system** (автозапуск при входе в систему: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+на Windows и XDG-файл `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` на Linux).
 
 ## Запуск
 
@@ -118,7 +127,53 @@ cd ~/Projects/zapret-hub
 cargo run
 ```
 
-Первая сборка компилирует GPUI и его зависимости, поэтому занимает время.
+Проект закреплён на Rust 1.100.0 через `rust-toolchain.toml` (в этой версии
+`gpui-pre-macros` собирается на stable); rustup установит нужный toolchain
+автоматически. Первая сборка компилирует GPUI и его зависимости, поэтому
+занимает время.
+
+## Windows
+
+Windows-поддержка находится в разработке; готовых Windows-сборок пока нет.
+Уже работают:
+
+- вендоренная сборка Flowseal в `engines/zapret2-windows/`: `winws2.exe`,
+  `cygwin1.dll`, WinDivert, списки, Lua и 24 пресета с `--wf-*` фильтрами;
+- определение статуса через `tasklist` (процесс `winws2.exe`); версия берётся
+  из `version.txt`, потому что `winws2.exe` требует прав администратора даже
+  для `--version`;
+- **Install service** создаёт службу `zapret` с выбранным пресетом;
+- **Switch** обновляет `binPath` службы и перезапускает её одним запросом UAC,
+  а при ошибке возвращает предыдущий `strategy.args`;
+- `Start` / `Stop` / `Restart` через `sc.exe` с запросом прав администратора;
+- проверки целей с Windows-флагами `curl` и `ping`;
+- проверки стратегий: скрипт на время останавливает службу, запускает каждый
+  пресет, параллельно пробует цели и возвращает службу в исходное состояние
+  (один запрос UAC);
+- график трафика из `GetIfTable2` (все не-loopback интерфейсы);
+- системный трей: иконка в области уведомлений, меню **Open** / Start / Stop /
+  Restart / **Strategies** / Quit и **Close to tray**;
+- автозапуск при входе в систему через
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
+- единственный экземпляр через именованные mutex/event;
+- настройки и данные в `%APPDATA%\zapret-hub` и
+  `%LOCALAPPDATA%\zapret-hub`.
+
+Ограничения:
+
+- проверка стратегий на время останавливает службу `zapret` и требует UAC;
+- Telegram-прокси всегда остаётся дочерним процессом приложения: внешний
+  процесс не подхватывается и завершается вместе с приложением.
+
+Запись `strategy.args` хранится в `%LOCALAPPDATA%\zapret-hub`, поэтому сам
+бандл движка может быть доступен только на чтение. Подробности — в
+[`engines/zapret2-windows/README.md`](engines/zapret2-windows/README.md).
+
+Логику ядра можно проверить и на Windows:
+
+```bash
+cargo test -p zapret-hub-core
+```
 
 ## Встроенный движок
 
@@ -170,6 +225,8 @@ args = --lua-init=@<LUA>/blobs.lua --lua-init=@<LUA>/zapret-lib.lua \
 `default`, `tls-only` и `http-only` удалены: они не отрабатывали как надо.
 Актуальный набор загружается и обновляется из
 [Jexelus/zapret-hub-strategies](https://github.com/Jexelus/zapret-hub-strategies).
+На Windows вендоренные пресеты остаются в приоритете при совпадении id: они
+содержат обязательные фильтры `--wf-*`, которых нет в общем репозитории.
 
 В том же каталоге лежат списки хостов Flowseal (`lists/`), Lua-хелперы и блобы
 фейковых пакетов (`lua/`, `bin/`), а также список целей по умолчанию
@@ -274,10 +331,19 @@ zapret-hub регистрирует StatusNotifierItem, поэтому его и
 `$XDG_CONFIG_HOME/zapret-hub/settings`. Если StatusNotifier-хост недоступен,
 настройка игнорируется, и закрытие окна завершает приложение.
 
-Одновременно работает только один экземпляр. Второй запуск подключается к сокету
-работающего экземпляра (`$XDG_RUNTIME_DIR/zapret-hub-<user>.sock`), просит
-показать окно и завершается. На Hyprland приложение также использует `hyprctl`,
-чтобы сфокусировать своё окно, если xdg-activation отклонён.
+На Windows используется нативный `Shell_NotifyIconW` с тем же меню и тем же
+каналом действий. Иконка добавляется скрытым top-level окном (это нужно, чтобы
+меню корректно закрывалось по клику вне его) и восстанавливается после
+перезапуска Explorer (`TaskbarCreated`). Если иконку не удалось добавить,
+**Close to tray** не скрывает окно, чтобы приложение не осталось без доступа к
+нему.
+
+Одновременно работает только один экземпляр. На Linux второй запуск
+подключается к сокету работающего экземпляра
+(`$XDG_RUNTIME_DIR/zapret-hub-<user>.sock`), просит показать окно и завершается.
+На Windows для этого используются именованные mutex и auto-reset event. На
+Hyprland приложение также использует `hyprctl`, чтобы сфокусировать своё окно,
+если xdg-activation отклонён.
 
 ## Текущий охват
 
@@ -286,11 +352,16 @@ zapret-hub регистрирует StatusNotifierItem, поэтому его и
 сервису `nfqws2` (см. выше); предыдущий конфиг сохраняется рядом как резервная
 копия.
 
+На Windows приложение создаёт службу `zapret` с вендоренным `winws2.exe`,
+переключает пресеты через `binPath` службы, проверяет их с временной
+остановкой службы и работает из системного трея.
+
 ## Планы
 
 - Потоковый прогресс по каждому пресету во время `Check all`.
 - Показ последних строк `journalctl -u zapret2`.
 - Переключение отдельных профилей (Discord, QUIC, медиа-порты).
+- Готовая Windows-сборка в релизах и подпись бинарника.
 
 ## Благодарности
 
@@ -303,6 +374,9 @@ zapret-hub регистрирует StatusNotifierItem, поэтому его и
   лицензия лежат в
   [`engines/zapret2/SOURCE-flowseal.md`](engines/zapret2/SOURCE-flowseal.md) и
   [`engines/zapret2/LICENSE-flowseal.txt`](engines/zapret2/LICENSE-flowseal.txt).
+  Windows-сборка (`winws2.exe`, WinDivert, списки, Lua) лежит в
+  [`engines/zapret2-windows/`](engines/zapret2-windows/); лицензия WinDivert
+  (LGPLv3/GPLv2) описана в `LICENSE-flowseal.txt` и `SOURCE-flowseal.md`.
 - **Механизм проверки** — проверка целей и классификация статусов повторяют
   `utils/test zapret.ps1` из Flowseal.
 - **Telegram-прокси** —
@@ -337,12 +411,14 @@ cargo test -p zapret-hub-core
   `shell.rs` (сайдбар и `Render`), `tray_actions.rs`, `tasks.rs` (блокирующая
   работа), `hypr.rs` (Hyprland), `check_modal.rs` (модалка результата
   стратегии) и `model.rs`; общие импорты — `prelude.rs`.
-- `src/tray.rs` — адаптеры StatusNotifierItem и DBusMenu для системного трея.
+- `src/tray/` — системный трей: `unix.rs` — адаптеры StatusNotifierItem и
+  DBusMenu, `windows.rs` — нативный `Shell_NotifyIconW` с Win32 popup-меню.
 - `crates/core/` (`zapret-hub-core`) — логика без GPUI по модулям:
-  `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
+  `platform`/`paths`/`engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme`, `telegram` и `install`; unit-тесты разложены по `tests/` по
+  `tray`/`theme`/`autostart`, `telegram` и `install`; unit-тесты разложены по `tests/` по
   модулям (общие заглушки — в `tests/common.rs`).
 - `engines/` — встроенные DPI-движки, их манифесты, пресеты стратегий, списки и
-  цели проверок (по умолчанию `zapret2`), а также вендоренный пакет
-  `tg-ws-proxy` для вкладки Telegram.
+  цели проверок (по умолчанию `zapret2` и Windows-сборка в
+  `engines/zapret2-windows`), а также вендоренный пакет `tg-ws-proxy` для
+  вкладки Telegram.

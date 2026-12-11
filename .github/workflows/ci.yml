@@ -23,12 +23,31 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           key: core
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy -p zapret-hub-core --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test -p zapret-hub-core --locked
+
+  core-windows:
+    name: Core logic (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: core-windows
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -53,7 +72,7 @@ jobs:
             libxcb1-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -61,3 +80,16 @@ jobs:
           key: gui
       - name: Clippy
         run: cargo clippy -p zapret-hub --locked -- -D warnings
+
+  gui-windows:
+    name: GUI build (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gui-windows
+      - name: Check
+        run: cargo check -p zapret-hub --locked

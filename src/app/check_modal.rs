@@ -121,9 +121,10 @@ impl ZapretHub {
                             .max_h(px(320.))
                             .w_full()
                             .overflow_y_scrollbar()
-                            .child(div().v_flex().w_full().gap_1().children(probes.iter().map(
-                                |probe| {
+                            .child(div().v_flex().w_full().gap_1().children(
+                                probes.iter().enumerate().map(|(index, probe)| {
                                     div()
+                                        .id(format!("check-probe-{index}"))
                                         .h_flex()
                                         .w_full()
                                         .items_center()
@@ -144,9 +145,9 @@ impl ZapretHub {
                                                     .text_color(muted),
                                             ),
                                         )
-                                        .child(self.check_cell(Some(probe.status), cx))
-                                },
-                            ))),
+                                        .child(self.check_cell("result", Some(probe.status), cx))
+                                }),
+                            )),
                     )
                     .child(
                         div()

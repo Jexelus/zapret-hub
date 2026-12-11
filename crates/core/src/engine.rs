@@ -20,10 +20,14 @@ pub struct Engine {
     pub binary: PathBuf,
     /// Arguments passed to the binary for the version probe.
     pub version_args: Vec<String>,
+    /// Optional file that holds the version when the binary cannot be run.
+    pub version_file: Option<PathBuf>,
     /// Config file shown in the UI.
     pub config: PathBuf,
     /// Directory that contains `engine.conf` and the bundled strategies.
     pub root: PathBuf,
+    /// Platform whose service and process model this engine follows.
+    pub platform: Platform,
 }
 
 impl Default for Engine {
@@ -33,7 +37,8 @@ impl Default for Engine {
 }
 
 impl Engine {
-    /// The system-installed zapret2 layout used when no bundle is found.
+    /// The system-installed zapret2 layout used when no bundle is found on
+    /// Linux.
     pub fn system_zapret2() -> Self {
         Self {
             id: "zapret2".to_string(),
@@ -42,8 +47,49 @@ impl Engine {
             process: "nfqws2".to_string(),
             binary: PathBuf::from(SYSTEM_VERSION_BIN),
             version_args: vec!["--version".to_string()],
+            version_file: None,
             config: PathBuf::from(SYSTEM_CONFIG_PATH),
             root: PathBuf::from("/opt/zapret2"),
+            platform: Platform::Linux,
+        }
+    }
+
+    /// The Windows layout used when no bundle is found: Flowseal's package is
+    /// normally unpacked into `%ProgramData%\zapret` and runs as the `zapret`
+    /// service.
+    pub fn system_winws() -> Self {
+        let root = std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+            .join("zapret");
+        let mut engine = Self::system_winws_at(root);
+        engine.config = crate::paths::data_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("strategy.args");
+        engine
+    }
+
+    /// [`Self::system_winws`] with an explicit installation root.
+    pub fn system_winws_at(root: PathBuf) -> Self {
+        Self {
+            id: "zapret2-windows".to_string(),
+            name: "zapret2".to_string(),
+            service: "zapret".to_string(),
+            process: "winws2.exe".to_string(),
+            binary: root.join("bin").join("winws2.exe"),
+            version_args: vec!["--version".to_string()],
+            version_file: Some(root.join("version.txt")),
+            config: root.join("strategy.args"),
+            root,
+            platform: Platform::Windows,
+        }
+    }
+
+    /// Fallback layout for the host platform.
+    pub fn system_default() -> Self {
+        match Platform::current() {
+            Platform::Linux => Self::system_zapret2(),
+            Platform::Windows => Self::system_winws(),
         }
     }
 
@@ -52,7 +98,8 @@ impl Engine {
     /// Format: one `key = value` per line, `#` starts a comment line. Required
     /// keys are `id`, `service`, `process` and `binary`; `name` defaults to
     /// `id`, `version_args` to `--version`, and `config` to `<dir>/config`.
-    /// Relative `binary` and `config` paths resolve against `dir`.
+    /// Relative `binary`, `version_file` and `config` paths resolve against
+    /// `dir`.
     pub fn from_manifest(text: &str, dir: &Path) -> Option<Self> {
         let mut id = None;
         let mut name = None;
@@ -60,7 +107,9 @@ impl Engine {
         let mut process = None;
         let mut binary = None;
         let mut version_args = None;
+        let mut version_file = None;
         let mut config = None;
+        let mut platform = None;
 
         let lines = logical_lines(text);
         for line in &lines {
@@ -79,7 +128,9 @@ impl Engine {
                 "process" => process = Some(value),
                 "binary" => binary = Some(value),
                 "version_args" => version_args = Some(value),
+                "version_file" => version_file = Some(value),
                 "config" => config = Some(value),
+                "platform" => platform = Platform::parse(value),
                 _ => {}
             }
         }
@@ -99,8 +150,10 @@ impl Engine {
             version_args: version_args
                 .map(|args| args.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_else(|| vec!["--version".to_string()]),
+            version_file: version_file.map(|value| resolve_path(value, dir)),
             config: resolve_path(config.unwrap_or("config"), dir),
             root: dir.to_path_buf(),
+            platform: platform.unwrap_or_default(),
         })
     }
 
@@ -130,17 +183,18 @@ impl Engine {
 
     /// Finds the engine to run.
     ///
-    /// Selection order: `ZAPRET_HUB_ENGINE` (default `zapret2`), then the
-    /// bundle at `$ZAPRET_HUB_ENGINE_DIR`, next to the executable, and finally
-    /// in the source tree. Falls back to [`Self::system_zapret2`].
+    /// Selection order: `ZAPRET_HUB_ENGINE` (default `zapret2` on Linux,
+    /// `zapret2-windows` on Windows), then the bundle at
+    /// `$ZAPRET_HUB_ENGINE_DIR`, next to the executable, and finally in the
+    /// source tree. Falls back to [`Self::system_default`].
     pub fn discover() -> Self {
         let selected = std::env::var("ZAPRET_HUB_ENGINE")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "zapret2".to_string());
+            .unwrap_or_else(|| Platform::current().default_engine_id().to_string());
 
-        Self::discover_from(&Self::bundle_roots(), &selected).unwrap_or_else(Self::system_zapret2)
+        Self::discover_from(&Self::bundle_roots(), &selected).unwrap_or_else(Self::system_default)
     }
 
     pub(crate) fn bundle_roots() -> Vec<PathBuf> {

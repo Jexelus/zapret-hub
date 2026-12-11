@@ -244,6 +244,60 @@ pub fn tray_icon_argb() -> Vec<u8> {
     data
 }
 
+/// Generates a single-image ICO file for the Windows notification area.
+///
+/// The ICO wraps a 32-bit BGRA DIB and an empty AND mask; alpha handles the
+/// transparent corners. Windows loads the image part with
+/// `CreateIconFromResourceEx`.
+pub fn tray_icon_ico() -> Vec<u8> {
+    let size = TRAY_ICON_SIZE;
+    let argb = tray_icon_argb();
+    let xor_size = (size * size * 4) as usize;
+    let mask_row = (size.div_ceil(32) * 4) as usize;
+    let mask_size = mask_row * size as usize;
+    let image_size = 40 + xor_size + mask_size;
+
+    let mut ico = Vec::with_capacity(22 + image_size);
+    // ICONDIR
+    ico.extend_from_slice(&0u16.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    // ICONDIRENTRY
+    ico.push(size as u8);
+    ico.push(size as u8);
+    ico.push(0);
+    ico.push(0);
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&32u16.to_le_bytes());
+    ico.extend_from_slice(&(image_size as u32).to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    // BITMAPINFOHEADER; height is doubled for the XOR and AND parts.
+    ico.extend_from_slice(&40u32.to_le_bytes());
+    ico.extend_from_slice(&(size as i32).to_le_bytes());
+    ico.extend_from_slice(&((size as i32) * 2).to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&32u16.to_le_bytes());
+    ico.extend_from_slice(&0u32.to_le_bytes());
+    ico.extend_from_slice(&(xor_size as u32).to_le_bytes());
+    ico.extend_from_slice(&[0u8; 16]);
+
+    // DIB rows are bottom-up and use BGRA.
+    for y in (0..size).rev() {
+        for x in 0..size {
+            let offset = ((y * size + x) * 4) as usize;
+            let (a, r, g, b) = (
+                argb[offset],
+                argb[offset + 1],
+                argb[offset + 2],
+                argb[offset + 3],
+            );
+            ico.extend_from_slice(&[b, g, r, a]);
+        }
+    }
+    ico.resize(ico.len() + mask_size, 0);
+    ico
+}
+
 /// Extracts the workspace name from `hyprctl -j activeworkspace` output.
 pub fn parse_hypr_workspace_name(json: &str) -> Option<String> {
     const KEY: &str = "\"name\"";

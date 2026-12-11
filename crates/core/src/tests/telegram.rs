@@ -122,18 +122,45 @@ fn tg_proxy_paths_and_setup_commands() {
 
     let venv = Path::new("/data/venv");
     let bundle = Path::new("/bundle/tg-ws-proxy");
-    let uv = tg_proxy_setup_commands(venv, bundle, true);
+    let uv = tg_proxy_setup_commands_on(Platform::Linux, venv, bundle, true);
     assert_eq!(
         uv[0],
         ["uv", "venv", "--allow-existing", "--quiet", "/data/venv"]
     );
     assert_eq!(&uv[1][..4], ["uv", "pip", "install", "--quiet"]);
-    assert!(uv[1].contains(&"/data/venv/bin/python".to_string()));
-    assert!(uv[1].contains(&"/bundle/tg-ws-proxy/requirements.txt".to_string()));
+    assert!(
+        uv[1].contains(
+            &tg_proxy_python_on(Platform::Linux, venv)
+                .to_string_lossy()
+                .into_owned()
+        )
+    );
+    assert!(
+        uv[1].contains(
+            &bundle
+                .join("requirements.txt")
+                .to_string_lossy()
+                .into_owned()
+        )
+    );
 
-    let fallback = tg_proxy_setup_commands(venv, bundle, false);
+    let fallback = tg_proxy_setup_commands_on(Platform::Linux, venv, bundle, false);
     assert_eq!(fallback[0], ["python3", "-m", "venv", "/data/venv"]);
-    assert_eq!(fallback[1][0], "/data/venv/bin/python");
+    assert_eq!(
+        fallback[1][0],
+        tg_proxy_python_on(Platform::Linux, venv).to_string_lossy()
+    );
+
+    let windows = tg_proxy_setup_commands_on(Platform::Windows, venv, bundle, false);
+    assert_eq!(windows[0], ["python", "-m", "venv", "/data/venv"]);
+    assert_eq!(
+        windows[1][0],
+        tg_proxy_python_on(Platform::Windows, venv).to_string_lossy()
+    );
+    assert_eq!(
+        tg_proxy_python_on(Platform::Windows, venv),
+        Path::new("/data/venv/Scripts/python.exe")
+    );
 
     let dir = std::env::temp_dir().join(format!("zapret-hub-tg-ready-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -143,9 +170,13 @@ fn tg_proxy_paths_and_setup_commands() {
     std::fs::create_dir_all(venv.join("bin")).unwrap();
     std::fs::write(bundle.join("proxy/tg_ws_proxy.py"), b"").unwrap();
     std::fs::write(venv.join("bin/python"), b"").unwrap();
-    assert!(tg_proxy_ready(&bundle, &venv));
+    assert!(tg_proxy_ready_on(Platform::Linux, &bundle, &venv));
+    std::fs::create_dir_all(venv.join("Scripts")).unwrap();
+    std::fs::write(venv.join("Scripts/python.exe"), b"").unwrap();
+    assert!(tg_proxy_ready_on(Platform::Windows, &bundle, &venv));
     std::fs::remove_file(bundle.join("proxy/tg_ws_proxy.py")).unwrap();
-    assert!(!tg_proxy_ready(&bundle, &venv));
+    assert!(!tg_proxy_ready_on(Platform::Linux, &bundle, &venv));
+    assert!(!tg_proxy_ready_on(Platform::Windows, &bundle, &venv));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -164,10 +195,8 @@ fn log_buffer_is_bounded() {
 }
 
 fn temp_proc_dir() -> PathBuf {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::env::temp_dir().join(format!(
         "zapret-hub-tg-proc-{}-{unique}",
         std::process::id()
@@ -178,6 +207,23 @@ fn write_cmdline(root: &Path, pid: &str, args: &[&str]) {
     let dir = root.join(pid);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("cmdline"), args.join("\0")).unwrap();
+}
+
+#[test]
+fn windows_never_adopts_a_foreign_proxy() {
+    assert!(!tg_proxy_adoptable(Platform::Windows));
+    assert!(tg_proxy_adoptable(Platform::Linux));
+}
+
+#[test]
+fn stop_command_kills_the_proxy_tree_on_windows() {
+    let (program, args) = tg_proxy_stop_command(Platform::Windows, 42);
+    assert_eq!(program, "taskkill");
+    assert_eq!(args, ["/PID", "42", "/T", "/F"]);
+
+    let (program, args) = tg_proxy_stop_command(Platform::Linux, 42);
+    assert_eq!(program, "kill");
+    assert_eq!(args, ["-TERM", "42"]);
 }
 
 fn tg_config(port: u16, secret: &str) -> TgProxyConfig {

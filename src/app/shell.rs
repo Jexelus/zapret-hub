@@ -36,11 +36,13 @@ impl ZapretHub {
             .gap_1()
             .child(
                 Label::new(label)
+                    .id(format!("field-{label}-label"))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             )
             .child(
                 Label::new(value.to_string())
+                    .id(format!("field-{label}-value"))
                     .text_sm()
                     .font_family(self.mono(cx))
                     .whitespace_nowrap()
@@ -149,8 +151,7 @@ impl Render for ZapretHub {
 impl Drop for ZapretHub {
     fn drop(&mut self) {
         if let Some(mut child) = self.tg_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tg_child(&mut child);
         }
     }
 }

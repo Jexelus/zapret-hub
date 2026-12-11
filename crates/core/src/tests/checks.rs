@@ -103,6 +103,30 @@ fn probe_target_builds_the_curl_command() {
 }
 
 #[test]
+fn probe_target_on_windows_uses_nul_as_the_output_device() {
+    let runner = successful_runner();
+    let target = CheckTarget {
+        name: "X".into(),
+        url: Some("https://example.com/".into()),
+        ping: None,
+    };
+
+    probe_target_on(
+        Platform::Windows,
+        &runner,
+        &target,
+        CheckProtocol::Http11,
+        5,
+    )
+    .unwrap();
+
+    let calls = runner.calls.borrow();
+    let args = &calls[0].1;
+    assert!(args.iter().any(|arg| arg == "NUL"));
+    assert!(!args.iter().any(|arg| arg == "/dev/null"));
+}
+
+#[test]
 fn probe_target_ignores_ping_only_targets() {
     let runner = successful_runner();
     let target = CheckTarget {
@@ -131,7 +155,33 @@ fn parse_ping_time_extracts_milliseconds() {
         Some(12.3)
     );
     assert_eq!(parse_ping_time("time=0.123ms"), Some(0.123));
+    assert_eq!(parse_ping_time("Reply from 1.1.1.1: time<1ms"), Some(0.5));
+    assert_eq!(parse_ping_time("time=7ms"), Some(7.0));
+    assert_eq!(parse_ping_time("time<oops"), None);
     assert_eq!(parse_ping_time("no timing here"), None);
+}
+
+#[test]
+fn probe_ping_on_windows_uses_windows_flags() {
+    let runner = successful_runner();
+    assert_eq!(
+        probe_ping_on(Platform::Windows, &runner, "1.1.1.1"),
+        PingStatus::Replied(None)
+    );
+
+    assert_eq!(
+        runner.calls.borrow().as_slice(),
+        &[(
+            "ping".to_string(),
+            vec![
+                "-n".to_string(),
+                "1".to_string(),
+                "-w".to_string(),
+                "1000".to_string(),
+                "1.1.1.1".to_string()
+            ],
+        )]
+    );
 }
 
 #[test]

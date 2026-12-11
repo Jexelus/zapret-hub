@@ -25,6 +25,8 @@ mod strategies;
 mod tasks;
 mod telegram;
 mod tray_actions;
+#[cfg(windows)]
+mod win;
 
 use crate::app::prelude::*;
 
@@ -32,6 +34,9 @@ pub(crate) use hypr::*;
 pub(crate) use model::*;
 pub(crate) use settings::theme_mode;
 pub(crate) use tasks::*;
+pub(crate) use telegram::kill_tg_child;
+#[cfg(windows)]
+pub(crate) use win::{ChildJob, assign_child_to_job, create_child_job, hide_window, show_window};
 
 /// The whole application state and the widgets that render it.
 pub(crate) struct ZapretHub {
@@ -77,11 +82,16 @@ pub(crate) struct ZapretHub {
     pub(crate) tg_secret: Entity<InputState>,
     pub(crate) tg_tls: Entity<InputState>,
     pub(crate) tg_child: Option<Child>,
+    /// Windows job object that kills the proxy when the app exits.
+    #[cfg(windows)]
+    pub(crate) tg_job: Option<ChildJob>,
     pub(crate) tg_external_pid: Option<u32>,
     pub(crate) tg_log: Arc<Mutex<LogBuffer>>,
     pub(crate) tg_setup_busy: bool,
     pub(crate) tg_notice: Option<Notice>,
     pub(crate) close_to_tray: bool,
+    pub(crate) autostart: bool,
+    pub(crate) autostart_notice: Option<Notice>,
     pub(crate) settings_path: Option<PathBuf>,
     pub(crate) close_to_tray_flag: Arc<AtomicBool>,
     pub(crate) tray_available: Arc<AtomicBool>,
@@ -112,15 +122,20 @@ impl ZapretHub {
             .as_deref()
             .map(read_settings)
             .unwrap_or_default();
+        let autostart = autostart_enabled();
         let close_to_tray_flag = Arc::new(AtomicBool::new(settings.close_to_tray));
         let hidden_workspace = Arc::new(Mutex::new(None));
         let close_to_tray_for_window = close_to_tray_flag.clone();
         let tray_available_for_window = tray_available.clone();
+        #[cfg(not(windows))]
         let hidden_workspace_for_window = hidden_workspace.clone();
         window.on_window_should_close(cx, move |window, _app| {
             let trap = close_to_tray_for_window.load(Ordering::Relaxed)
                 && tray_available_for_window.load(Ordering::Relaxed);
             if trap {
+                #[cfg(windows)]
+                hide_window(window);
+                #[cfg(not(windows))]
                 if hyprland_session() {
                     hide_window_to_hyprland_tray(hidden_workspace_for_window.clone());
                 } else {
@@ -151,7 +166,11 @@ impl ZapretHub {
         let bundled_strategies = load_strategies(&engine.strategy_dir());
         let cached_repo = strategy_repo_dir(&strategy_cache_root(), DEFAULT_STRATEGY_REPO);
         let repository_strategies = load_strategies(&strategy_repo_search_dir(&cached_repo));
-        let strategies = merge_strategies(repository_strategies, bundled_strategies.clone());
+        let strategies = merge_strategies_for_platform(
+            engine.platform,
+            bundled_strategies.clone(),
+            repository_strategies,
+        );
         let active_strategy = read_active_strategy(&engine, &strategies);
         let check_targets = load_check_targets(&engine);
         let check_rows = check_targets
@@ -303,6 +322,8 @@ impl ZapretHub {
             tg_secret,
             tg_tls,
             tg_child: None,
+            #[cfg(windows)]
+            tg_job: None,
             tg_external_pid,
             tg_log,
             tg_setup_busy: false,
@@ -311,6 +332,8 @@ impl ZapretHub {
                 text: format!("Attached to the running proxy (pid {pid})"),
             }),
             close_to_tray: settings.close_to_tray,
+            autostart,
+            autostart_notice: None,
             settings_path,
             close_to_tray_flag,
             tray_available,

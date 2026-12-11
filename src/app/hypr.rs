@@ -15,6 +15,7 @@ pub(crate) fn hyprctl_dispatch(expression: &str) {
 ///
 /// `xdg_toplevel.set_minimized` is ignored for tiled windows on Hyprland, so
 /// the close-to-tray path moves the window away instead.
+#[cfg(not(windows))]
 pub(crate) fn hide_window_to_hyprland_tray(hidden: Arc<Mutex<Option<String>>>) {
     if !hyprland_session() {
         return;

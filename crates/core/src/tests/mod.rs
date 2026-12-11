@@ -4,18 +4,18 @@
 //! other module is a thin `use super::*;` plus the tests for one core area.
 
 use std::cell::RefCell;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
 use crate::*;
 
+mod autostart;
 mod checks;
 mod command;
 mod common;
 mod engine;
 mod hosts;
 mod install;
+mod paths;
 mod runtime;
 mod sandbox;
 mod settings;

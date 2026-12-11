@@ -1,6 +1,9 @@
 use crate::app::prelude::*;
 use crate::app::*;
 
+#[cfg(windows)]
+use zapret_hub_core::tg_proxy_stop_command;
+
 impl ZapretHub {
     pub(crate) fn refresh_tg_status(&mut self) {
         if let Some(pid) = self.tg_external_pid {
@@ -36,6 +39,7 @@ impl ZapretHub {
         }
 
         if self.active_tab == Tab::Telegram
+            && tg_proxy_adoptable(self.engine.platform)
             && let Some(pid) = find_tg_proxy(&self.tg_config)
         {
             self.tg_external_pid = Some(pid);
@@ -77,7 +81,7 @@ impl ZapretHub {
 
         let python = tg_proxy_python(venv);
         let args = tg_proxy_args(&self.tg_config);
-        let mut command = Command::new(&python);
+        let mut command = quiet_command(&python);
         command
             .args(&args)
             .current_dir(&self.tg_bundle)
@@ -87,6 +91,15 @@ impl ZapretHub {
 
         match command.spawn() {
             Ok(mut child) => {
+                #[cfg(windows)]
+                {
+                    if self.tg_job.is_none() {
+                        self.tg_job = create_child_job();
+                    }
+                    if let Some(job) = &self.tg_job {
+                        assign_child_to_job(job, &child);
+                    }
+                }
                 if let Ok(mut log) = self.tg_log.lock() {
                     log.clear();
                 }
@@ -131,8 +144,7 @@ impl ZapretHub {
         }
 
         if let Some(mut child) = self.tg_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tg_child(&mut child);
             self.tg_notice = Some(Notice {
                 ok: true,
                 text: "Telegram proxy stopped".to_string(),
@@ -212,7 +224,8 @@ impl ZapretHub {
 
     pub(crate) fn open_tg_link(&mut self, cx: &mut Context<Self>) {
         let link = tg_proxy_link(&self.tg_config);
-        match Command::new("xdg-open").arg(&link).spawn() {
+        let (program, args) = Platform::current().open_url_command(&link);
+        match quiet_command(program).args(args).spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || {
                     let _ = child.wait();
@@ -732,32 +745,74 @@ impl ZapretHub {
 
 /// Whether `pid` still runs the bundled proxy module.
 fn tg_pid_alive(pid: u32) -> bool {
-    const MODULE: &[u8] = b"proxy.tg_ws_proxy";
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|raw| raw.windows(MODULE.len()).any(|window| window == MODULE))
-        .unwrap_or(false)
+    #[cfg(unix)]
+    let alive = {
+        const MODULE: &[u8] = b"proxy.tg_ws_proxy";
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .map(|raw| raw.windows(MODULE.len()).any(|window| window == MODULE))
+            .unwrap_or(false)
+    };
+    #[cfg(windows)]
+    let alive = quiet_command("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .map(|out| {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            out.status.success() && stdout.contains(&pid.to_string())
+        })
+        .unwrap_or(false);
+    alive
 }
 
-/// Terminates an adopted proxy, escalating to `SIGKILL` after a short grace.
+/// Stops a spawned proxy together with any child processes it created.
+///
+/// On Windows the venv launcher may own descendants, so `taskkill /T /F` takes
+/// the whole tree down. The child is then reaped so the handle does not leak.
+pub(crate) fn kill_tg_child(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let (program, args) = tg_proxy_stop_command(Platform::Windows, child.id());
+        let _ = quiet_command(program).args(&args).status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Terminates an adopted proxy, escalating to a hard kill after a short grace.
 fn terminate_tg_pid(pid: u32) -> bool {
-    let target = pid.to_string();
-    let _ = Command::new("kill")
-        .args(["-TERM", target.as_str()])
-        .status();
-    for _ in 0..30 {
-        if !tg_pid_alive(pid) {
-            return true;
+    #[cfg(unix)]
+    {
+        let target = pid.to_string();
+        let _ = quiet_command("kill")
+            .args(["-TERM", target.as_str()])
+            .status();
+        for _ in 0..30 {
+            if !tg_pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let _ = Command::new("kill")
-        .args(["-KILL", target.as_str()])
-        .status();
-    for _ in 0..10 {
-        if !tg_pid_alive(pid) {
-            return true;
+        let _ = quiet_command("kill")
+            .args(["-KILL", target.as_str()])
+            .status();
+        for _ in 0..10 {
+            if !tg_pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        false
     }
-    false
+    #[cfg(windows)]
+    {
+        let (program, args) = tg_proxy_stop_command(Platform::Windows, pid);
+        let _ = quiet_command(program).args(&args).status();
+        for _ in 0..40 {
+            if !tg_pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
 }

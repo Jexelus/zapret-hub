@@ -33,7 +33,7 @@ fn system_binary_dir_resolves_service_launch_directory() {
     std::fs::write(root.join("config"), b"").unwrap();
     let engine = Engine::from_manifest(
         &format!(
-            "id = t\nservice = t\nprocess = t\nbinary = bin/t\nconfig = {}\n",
+            "platform = linux\nid = t\nservice = t\nprocess = t\nbinary = bin/t\nconfig = {}\n",
             root.join("config").display()
         ),
         &root,
@@ -47,6 +47,8 @@ fn system_binary_dir_resolves_service_launch_directory() {
     let _ = std::fs::remove_file(root.join("nfq2/nfqws2"));
     #[cfg(unix)]
     std::os::unix::fs::symlink(other.join("nfqws2"), root.join("nfq2/nfqws2")).unwrap();
+    #[cfg(not(unix))]
+    std::fs::write(root.join("nfq2/nfqws2"), b"").unwrap();
     assert_eq!(system_binary_dir(&engine), root.join("nfq2"));
 
     let _ = std::fs::remove_dir_all(&root);

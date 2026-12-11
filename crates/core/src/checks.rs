@@ -181,10 +181,27 @@ pub fn probe_target<R: CommandRunner>(
     protocol: CheckProtocol,
     timeout_secs: u64,
 ) -> Option<TargetProbe> {
+    probe_target_on(Platform::current(), runner, target, protocol, timeout_secs)
+}
+
+/// [`probe_target`] for an explicit platform.
+///
+/// Windows curl writes to `NUL` instead of `/dev/null`.
+pub fn probe_target_on<R: CommandRunner>(
+    platform: Platform,
+    runner: &R,
+    target: &CheckTarget,
+    protocol: CheckProtocol,
+    timeout_secs: u64,
+) -> Option<TargetProbe> {
     let url = target.url.as_deref()?;
     let timeout = timeout_secs.max(1);
     let timeout_arg = timeout.to_string();
     let connect_arg = timeout.min(3).to_string();
+    let null_device = match platform {
+        Platform::Linux => "/dev/null",
+        Platform::Windows => "NUL",
+    };
 
     let mut args = vec![
         "-q",
@@ -197,7 +214,7 @@ pub fn probe_target<R: CommandRunner>(
         "--connect-timeout",
         connect_arg.as_str(),
         "-o",
-        "/dev/null",
+        null_device,
         "-w",
         "%{http_code}",
         "--show-error",
@@ -240,7 +257,17 @@ impl PingStatus {
 
 /// Sends one ICMP echo request through `runner`.
 pub fn probe_ping<R: CommandRunner>(runner: &R, host: &str) -> PingStatus {
-    let outcome = runner.run("ping", &["-c", "1", "-W", "1", host]);
+    probe_ping_on(Platform::current(), runner, host)
+}
+
+/// [`probe_ping`] for an explicit platform.
+///
+/// Linux uses `-c/-W`, Windows uses `-n/-w` with millisecond timeouts.
+pub fn probe_ping_on<R: CommandRunner>(platform: Platform, runner: &R, host: &str) -> PingStatus {
+    let outcome = match platform {
+        Platform::Linux => runner.run("ping", &["-c", "1", "-W", "1", host]),
+        Platform::Windows => runner.run("ping", &["-n", "1", "-w", "1000", host]),
+    };
     if outcome.success {
         PingStatus::Replied(parse_ping_time(&outcome.stdout))
     } else {
@@ -249,8 +276,18 @@ pub fn probe_ping<R: CommandRunner>(runner: &R, host: &str) -> PingStatus {
 }
 
 /// Extracts the round-trip time from `ping` output, in milliseconds.
+///
+/// Handles `time=12.3ms` and Windows' `time<1ms` form; the latter is reported
+/// as a half millisecond so the UI can still show a sub-millisecond reply.
 pub fn parse_ping_time(stdout: &str) -> Option<f64> {
     stdout.split_whitespace().find_map(|token| {
+        if let Some(value) = token.strip_prefix("time<") {
+            return value
+                .trim_end_matches("ms")
+                .parse::<f64>()
+                .ok()
+                .map(|_| 0.5);
+        }
         token
             .strip_prefix("time=")
             .map(|value| value.trim_end_matches("ms"))

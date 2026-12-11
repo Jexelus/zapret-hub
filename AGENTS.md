@@ -5,10 +5,12 @@
 ## О проекте
 
 `zapret-hub` — desktop-приложение (Rust + GPUI Kit), которое показывает статус
-`zapret2` на Linux: активность systemd-юнита, PID/версию `nfqws2`, путь к
-конфигу и время последней проверки, управляет юнитом, хранит стратегии обхода,
-проверяет доступность целей через активный движок и запускает встроенный
-MTProto WebSocket-прокси `tg-ws-proxy` для Telegram.
+`zapret2` на Linux и Windows: активность сервиса, PID/версию движка (`nfqws2`
+или `winws2`), путь к конфигу и время последней проверки, управляет сервисом,
+хранит стратегии обхода, проверяет доступность целей через активный движок и
+запускает встроенный MTProto WebSocket-прокси `tg-ws-proxy` для Telegram.
+Платформенные различия собраны в `Platform` и `paths` ядра: systemd/sudo на
+Linux, `sc.exe`/UAC на Windows.
 
 ## Структура
 
@@ -18,14 +20,17 @@ MTProto WebSocket-прокси `tg-ws-proxy` для Telegram.
   `shell.rs` (сайдбар и `Render`), `tray_actions.rs`, `tasks.rs` (блокирующая
   работа), `hypr.rs` (Hyprland), `check_modal.rs` (модалка проверки) и
   `model.rs`; общие импорты — `prelude.rs`.
-- `src/tray.rs` — тонкие адаптеры StatusNotifierItem/DBusMenu для системного
-  трея; меню и его действия описаны в ядре.
+- `src/tray/` — системный трей: `unix.rs` — адаптеры StatusNotifierItem/
+  DBusMenu, `windows.rs` — нативный Win32 Shell_NotifyIcon с popup-меню.
+  Меню и его действия описаны в ядре.
 - `crates/core/` (`zapret-hub-core`) — логика без зависимостей от GPUI по
-  модулям: `engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
-  `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme`, `telegram` и `install`; unit-тесты — в `tests/` (по модулям,
-  общие заглушки в `tests/common.rs`).
-  заглушки в `tests/common.rs`).
+  модулям: `platform`/`paths`/`engine`/`manifest`/`runtime`,
+  `command`/`status`/`traffic`, `strategy`/`catalog`/`sandbox`, `checks`/`hosts`,
+  `settings`/`instance`/`tray`/`theme`/`autostart`, `telegram` и `install`; unit-тесты — в
+  `tests/` (по модулям, общие заглушки в `tests/common.rs`).
+- `engines/zapret2-windows/` — вендоренная сборка Flowseal для Windows:
+  `winws2.exe`, WinDivert, списки, Lua, `strategies/*.strategy` с `--wf-*`
+  фильтрами, лицензия и сведения об источнике.
 - `engines/tg-ws-proxy/` — вендоренный пакет Flowseal `tg-ws-proxy` (MIT),
   который запускает вкладка **Telegram**.
 - `AGENTS.md` — этот файл.

@@ -40,21 +40,15 @@ impl AppSettings {
     }
 }
 
-/// Default settings file path: `$XDG_CONFIG_HOME/zapret-hub/settings`.
+/// Default settings file path: `$XDG_CONFIG_HOME/zapret-hub/settings` on
+/// Linux, `%APPDATA%\zapret-hub\settings` on Windows.
 pub fn settings_path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join("settings"))
+    crate::paths::config_dir().map(|dir| dir.join("settings"))
 }
 
 /// Configuration file for the Telegram MTProto proxy.
 pub fn tg_proxy_config_path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join("tg-proxy.conf"))
-}
-
-pub(crate) fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("zapret-hub"))
+    crate::paths::config_dir().map(|dir| dir.join("tg-proxy.conf"))
 }
 
 /// Reads settings, returning defaults when the file is missing or unreadable.

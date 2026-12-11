@@ -31,6 +31,45 @@ fn parse_net_dev_of_empty_output_is_zero() {
 }
 
 #[test]
+fn sum_interface_counters_skips_loopback_and_down_interfaces() {
+    let rows = [
+        InterfaceCounters {
+            rx_bytes: 100,
+            tx_bytes: 200,
+            up: true,
+            loopback: false,
+        },
+        InterfaceCounters {
+            rx_bytes: 1_000,
+            tx_bytes: 2_000,
+            up: true,
+            loopback: true,
+        },
+        InterfaceCounters {
+            rx_bytes: 300,
+            tx_bytes: 400,
+            up: false,
+            loopback: false,
+        },
+        InterfaceCounters {
+            rx_bytes: 500,
+            tx_bytes: 600,
+            up: true,
+            loopback: false,
+        },
+    ];
+
+    assert_eq!(
+        sum_interface_counters(&rows),
+        TrafficCounters {
+            rx_bytes: 600,
+            tx_bytes: 800,
+        }
+    );
+    assert_eq!(sum_interface_counters(&[]), TrafficCounters::default());
+}
+
+#[test]
 fn traffic_point_between_computes_rates() {
     let point = TrafficPoint::between(
         TrafficCounters {

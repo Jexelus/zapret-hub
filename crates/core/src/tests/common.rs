@@ -7,6 +7,8 @@ pub(crate) struct Stub {
     pub(crate) pgrep: Option<&'static str>,
     pub(crate) version: Option<&'static str>,
     pub(crate) date: Option<&'static str>,
+    pub(crate) tasklist: Option<&'static str>,
+    pub(crate) time: Option<&'static str>,
 }
 
 impl CommandRunner for Stub {
@@ -16,6 +18,13 @@ impl CommandRunner for Stub {
             ("pgrep", ["-x", "nfqws2"]) => self.pgrep,
             ("/opt/zapret2/nfq2/nfqws2", ["--version"]) => self.version,
             ("date", ["+%H:%M:%S"]) => self.date,
+            ("tasklist", ["/FI", "IMAGENAME eq winws2.exe", "/FO", "CSV", "/NH"]) => self.tasklist,
+            ("cmd", ["/C", "echo %TIME%"]) => self.time,
+            (_, ["--version"])
+                if program.ends_with("winws2.exe") || program.ends_with("nfqws2") =>
+            {
+                self.version
+            }
             _ => None,
         };
         value.map(str::to_string)
@@ -66,8 +75,16 @@ pub(crate) fn failing_runner(stderr: &str) -> RecordingRunner {
 
 pub(crate) fn custom_engine() -> Engine {
     Engine::from_manifest(
-        "id = custom\nservice = custom-service\nprocess = customd\nbinary = bin/customd\n",
+        "platform = linux\nid = custom\nservice = custom-service\nprocess = customd\nbinary = bin/customd\n",
         Path::new("/bundle/engines/custom"),
+    )
+    .unwrap()
+}
+
+pub(crate) fn windows_engine() -> Engine {
+    Engine::from_manifest(
+        "platform = windows\nid = win\nservice = zapret\nprocess = winws2.exe\nbinary = bin/winws2.exe\nconfig = strategy.args\n",
+        Path::new("/bundle/engines/win"),
     )
     .unwrap()
 }

@@ -2,7 +2,8 @@
 name = "zapret-hub"
 version = "0.1.0"
 edition = "2024"
-description = "Desktop app for managing zapret2 on Linux"
+rust-version = "1.100"
+description = "Desktop app for managing zapret2 on Linux and Windows"
 repository = "https://github.com/Jexelus/zapret-hub"
 readme = "README.md"
 
@@ -14,7 +15,22 @@ resolver = "3"
 async-channel = "2.5"
 gpui-kit = "0.13.0"
 zapret-hub-core = { path = "crates/core" }
+
+[target.'cfg(unix)'.dependencies]
 zbus = "5.19"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 strip = "symbols"

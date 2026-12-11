@@ -32,11 +32,86 @@ pub fn parse_net_dev(text: &str) -> TrafficCounters {
     totals
 }
 
+/// One interface row used to aggregate traffic counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterfaceCounters {
+    /// Bytes received since boot.
+    pub rx_bytes: u64,
+    /// Bytes transmitted since boot.
+    pub tx_bytes: u64,
+    /// Whether the interface is operationally up.
+    pub up: bool,
+    /// Whether this is the loopback interface.
+    pub loopback: bool,
+}
+
+/// Sums the counters of all up, non-loopback interfaces.
+pub fn sum_interface_counters(rows: &[InterfaceCounters]) -> TrafficCounters {
+    let mut totals = TrafficCounters::default();
+    for row in rows {
+        if !row.up || row.loopback {
+            continue;
+        }
+        totals.rx_bytes = totals.rx_bytes.saturating_add(row.rx_bytes);
+        totals.tx_bytes = totals.tx_bytes.saturating_add(row.tx_bytes);
+    }
+    totals
+}
+
 /// Reads the current kernel interface counters.
+///
+/// Linux parses `/proc/net/dev`; Windows uses the IP Helper `GetIfTable2`
+/// table and skips loopback/down interfaces.
 pub fn read_traffic_counters() -> Option<TrafficCounters> {
-    std::fs::read_to_string("/proc/net/dev")
-        .ok()
-        .map(|text| parse_net_dev(&text))
+    #[cfg(unix)]
+    {
+        std::fs::read_to_string("/proc/net/dev")
+            .ok()
+            .map(|text| parse_net_dev(&text))
+    }
+    #[cfg(windows)]
+    {
+        read_windows_traffic()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_traffic() -> Option<TrafficCounters> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_TABLE2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: GetIfTable2 fills a table allocated by the IP Helper API; the
+    // pointer is freed with FreeMibTable before returning.
+    let status = unsafe { GetIfTable2(&mut table) };
+    if status != 0 || table.is_null() {
+        return None;
+    }
+
+    // SAFETY: a successful GetIfTable2 call guarantees `NumEntries` valid rows
+    // starting at `Table`.
+    let rows = unsafe {
+        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
+    };
+    let counters: Vec<InterfaceCounters> = rows
+        .iter()
+        .map(|row| InterfaceCounters {
+            rx_bytes: row.InOctets,
+            tx_bytes: row.OutOctets,
+            up: row.OperStatus == IfOperStatusUp,
+            loopback: row.Type == IF_TYPE_SOFTWARE_LOOPBACK,
+        })
+        .collect();
+
+    // SAFETY: `table` is the allocation returned by GetIfTable2.
+    unsafe { FreeMibTable(table.cast()) };
+    Some(sum_interface_counters(&counters))
 }
 
 /// Formats a byte-per-second rate in decimal units.

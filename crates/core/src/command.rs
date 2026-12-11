@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::prelude::*;
 use crate::*;
 
@@ -39,9 +41,30 @@ where
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemCommands;
 
+/// Creates a command that does not open a console window on Windows.
+///
+/// zapret-hub uses the Windows GUI subsystem, so a console child would flash a
+/// terminal window for every probe or helper process. `CREATE_NO_WINDOW` keeps
+/// them invisible; on other platforms this is just [`Command::new`].
+pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+}
+
 impl CommandRunner for SystemCommands {
     fn stdout(&self, program: &str, args: &[&str]) -> Option<String> {
-        Command::new(program)
+        quiet_command(program)
             .args(args)
             .output()
             .ok()
@@ -49,7 +72,7 @@ impl CommandRunner for SystemCommands {
     }
 
     fn run(&self, program: &str, args: &[&str]) -> CommandOutcome {
-        match Command::new(program).args(args).output() {
+        match quiet_command(program).args(args).output() {
             Ok(output) => CommandOutcome {
                 success: output.status.success(),
                 code: output.status.code(),
@@ -121,6 +144,21 @@ impl ServiceAction {
         }
     }
 
+    /// `sc.exe` invocations that perform the action on a Windows service.
+    ///
+    /// Windows has no `restart` verb, so a restart stops and then starts the
+    /// service.
+    pub fn windows_commands(self, service: &str) -> Vec<Vec<String>> {
+        match self {
+            Self::Start => vec![vec!["start".to_string(), service.to_string()]],
+            Self::Stop => vec![vec!["stop".to_string(), service.to_string()]],
+            Self::Restart => vec![
+                vec!["stop".to_string(), service.to_string()],
+                vec!["start".to_string(), service.to_string()],
+            ],
+        }
+    }
+
     /// Past tense used in success messages.
     pub fn past_tense(self) -> &'static str {
         match self {
@@ -160,28 +198,185 @@ impl ServiceOutcome {
     }
 }
 
-/// Runs a command with root privileges.
+/// Runs a command with root or administrator privileges.
 ///
-/// Tries passwordless `sudo -n` first and falls back to `pkexec`, so callers do
-/// not leave a blocking polkit prompt in the background.
+/// Linux tries passwordless `sudo -n` first and falls back to `pkexec`, so
+/// callers do not leave a blocking polkit prompt in the background. Windows
+/// starts an elevated process through the UAC prompt with PowerShell.
 pub fn run_privileged<R: CommandRunner>(
     runner: &R,
     program: &str,
     args: &[&str],
 ) -> CommandOutcome {
-    let mut sudo_args = Vec::with_capacity(args.len() + 2);
-    sudo_args.push("-n");
-    sudo_args.push(program);
-    sudo_args.extend_from_slice(args);
-    let sudo = runner.run("sudo", &sudo_args);
-    if sudo.success {
-        return sudo;
-    }
+    run_privileged_on(Platform::current(), runner, program, args)
+}
 
-    let mut pkexec_args = Vec::with_capacity(args.len() + 1);
-    pkexec_args.push(program);
-    pkexec_args.extend_from_slice(args);
-    runner.run("pkexec", &pkexec_args)
+/// [`run_privileged`] for an explicit platform.
+///
+/// The platform is part of [`Engine`] rather than the build target, so both
+/// elevation paths stay testable from a single host.
+pub fn run_privileged_on<R: CommandRunner>(
+    platform: Platform,
+    runner: &R,
+    program: &str,
+    args: &[&str],
+) -> CommandOutcome {
+    match platform {
+        Platform::Linux => {
+            let mut sudo_args = Vec::with_capacity(args.len() + 2);
+            sudo_args.push("-n");
+            sudo_args.push(program);
+            sudo_args.extend_from_slice(args);
+            let sudo = runner.run("sudo", &sudo_args);
+            if sudo.success {
+                return sudo;
+            }
+
+            let mut pkexec_args = Vec::with_capacity(args.len() + 1);
+            pkexec_args.push(program);
+            pkexec_args.extend_from_slice(args);
+            runner.run("pkexec", &pkexec_args)
+        }
+        Platform::Windows => {
+            let script = windows_elevated_script(program, args);
+            runner.run(
+                "powershell.exe",
+                &["-NoProfile", "-NonInteractive", "-Command", script.as_str()],
+            )
+        }
+    }
+}
+
+/// Runs a multi-command PowerShell script elevated through a single UAC prompt.
+///
+/// The outer, non-elevated PowerShell starts an elevated PowerShell that runs
+/// the whole script, so installing or switching a Windows strategy does not
+/// ask for administrator rights twice. The elevated process cannot redirect
+/// its output to the caller, so it writes all streams to a temporary file that
+/// is read back after it exits and exposed as the outcome's stderr.
+pub fn run_privileged_script<R: CommandRunner>(runner: &R, script: &str) -> CommandOutcome {
+    let log = elevated_log_path();
+    run_privileged_script_at(runner, script, &log)
+}
+
+/// [`run_privileged_script`] with an explicit output file for tests.
+pub(crate) fn run_privileged_script_at<R: CommandRunner>(
+    runner: &R,
+    script: &str,
+    log: &Path,
+) -> CommandOutcome {
+    let _ = std::fs::remove_file(log);
+    let redirect = format!(
+        "& {{ {script} }} *> {}",
+        powershell_quote(&log.to_string_lossy())
+    );
+    let encoded = encode_powershell_command(&redirect);
+    let elevate = windows_elevated_script(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+    );
+    let mut outcome = runner.run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &elevate],
+    );
+    if let Some(text) = read_elevated_log(log)
+        && !text.is_empty()
+    {
+        if outcome.stderr.trim().is_empty() {
+            outcome.stderr = text;
+        } else {
+            outcome.stderr.push('\n');
+            outcome.stderr.push_str(&text);
+        }
+    }
+    let _ = std::fs::remove_file(log);
+    outcome
+}
+
+/// Unique temporary file the elevated process writes its output to.
+fn elevated_log_path() -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "zapret-hub-elevated-{}-{unique}.log",
+        std::process::id()
+    ))
+}
+
+/// Reads and decodes the elevated process log.
+///
+/// Windows PowerShell 5.1 `*>` redirection writes UTF-16LE with a BOM, so the
+/// data is decoded explicitly instead of assuming UTF-8.
+fn read_elevated_log(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = if let Some(body) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (pairs, _) = body.as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+        String::from_utf8_lossy(body).into_owned()
+    };
+    Some(text.trim().to_string())
+}
+
+/// Wraps a value in a PowerShell single-quoted string.
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Encodes a script for `powershell.exe -EncodedCommand`.
+///
+/// The command line of a `-Command` script goes through several PowerShell
+/// quoting layers that strip backslash-escaped quotes. `-EncodedCommand` takes
+/// UTF-16LE Base64 and executes the decoded text verbatim, so embedded quotes
+/// reach native programs such as `sc.exe` intact.
+pub fn encode_powershell_command(script: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let third = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let bits = (first << 16) | (second << 8) | third;
+        encoded.push(ALPHABET[(bits >> 18) as usize & 63] as char);
+        encoded.push(ALPHABET[(bits >> 12) as usize & 63] as char);
+        encoded.push(if chunk.len() > 1 {
+            ALPHABET[(bits >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            ALPHABET[bits as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    encoded
+}
+
+/// PowerShell script that runs `program` elevated and waits for it.
+///
+/// `Start-Process -Verb RunAs` shows the UAC prompt. `-PassThru` together with
+/// `-Wait` gives access to the child exit code, which is forwarded so callers
+/// can report a failed `sc.exe` invocation. `$ErrorActionPreference = 'Stop'`
+/// makes a cancelled UAC prompt a terminating error, so cancellation is not
+/// mistaken for success.
+pub fn windows_elevated_script(program: &str, args: &[&str]) -> String {
+    let argument_list = if args.is_empty() {
+        String::new()
+    } else {
+        let quoted: Vec<String> = args.iter().map(|arg| powershell_quote(arg)).collect();
+        format!(" -ArgumentList @({})", quoted.join(","))
+    };
+    format!(
+        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath {}{argument_list} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
+        powershell_quote(program)
+    )
 }
 
 /// Runs `systemctl <action> <engine.service>` through `runner`.
@@ -194,16 +389,68 @@ pub fn control_service<R: CommandRunner>(
     engine: &Engine,
     action: ServiceAction,
 ) -> ServiceOutcome {
-    let result = runner.run("systemctl", &[action.verb(), engine.service.as_str()]);
+    match engine.platform {
+        Platform::Linux => {
+            let result = runner.run("systemctl", &[action.verb(), engine.service.as_str()]);
+            ServiceOutcome {
+                action,
+                service: engine.service.clone(),
+                success: result.success,
+                message: if result.success {
+                    String::new()
+                } else {
+                    explain_failure(&result.stderr)
+                },
+            }
+        }
+        Platform::Windows => control_windows_service(runner, engine, action, false),
+    }
+}
+
+fn control_windows_service<R: CommandRunner>(
+    runner: &R,
+    engine: &Engine,
+    action: ServiceAction,
+    privileged: bool,
+) -> ServiceOutcome {
+    let mut success = true;
+    let mut message = String::new();
+
+    // `sc stop` only initiates the stop, so restarting through two elevated
+    // `sc` calls could race. `net stop` waits for the service, and running both
+    // verbs inside one elevated `cmd.exe` shows a single UAC prompt.
+    let restart_command = format!("net stop {} & net start {}", engine.service, engine.service);
+    let commands: Vec<(String, Vec<String>)> = if privileged && action == ServiceAction::Restart {
+        vec![(
+            "cmd.exe".to_string(),
+            vec!["/C".to_string(), restart_command],
+        )]
+    } else {
+        action
+            .windows_commands(&engine.service)
+            .into_iter()
+            .map(|command| ("sc.exe".to_string(), command))
+            .collect()
+    };
+
+    for (program, command) in commands {
+        let args: Vec<&str> = command.iter().map(String::as_str).collect();
+        let result = if privileged {
+            run_privileged_on(Platform::Windows, runner, &program, &args)
+        } else {
+            runner.run(&program, &args)
+        };
+        if !result.success && message.is_empty() {
+            message = explain_failure(&result.stderr);
+        }
+        success &= result.success;
+    }
+
     ServiceOutcome {
         action,
         service: engine.service.clone(),
-        success: result.success,
-        message: if result.success {
-            String::new()
-        } else {
-            explain_failure(&result.stderr)
-        },
+        success,
+        message: if success { String::new() } else { message },
     }
 }
 
@@ -216,20 +463,26 @@ pub fn control_service_privileged<R: CommandRunner>(
     engine: &Engine,
     action: ServiceAction,
 ) -> ServiceOutcome {
-    let result = run_privileged(
-        runner,
-        "systemctl",
-        &[action.verb(), engine.service.as_str()],
-    );
-    ServiceOutcome {
-        action,
-        service: engine.service.clone(),
-        success: result.success,
-        message: if result.success {
-            String::new()
-        } else {
-            explain_failure(&result.stderr)
-        },
+    match engine.platform {
+        Platform::Linux => {
+            let result = run_privileged_on(
+                Platform::Linux,
+                runner,
+                "systemctl",
+                &[action.verb(), engine.service.as_str()],
+            );
+            ServiceOutcome {
+                action,
+                service: engine.service.clone(),
+                success: result.success,
+                message: if result.success {
+                    String::new()
+                } else {
+                    explain_failure(&result.stderr)
+                },
+            }
+        }
+        Platform::Windows => control_windows_service(runner, engine, action, true),
     }
 }
 
@@ -246,6 +499,8 @@ pub fn explain_failure(stderr: &str) -> String {
         || lower.contains("not permitted");
     if permission {
         "permission denied — authenticate with polkit".to_string()
+    } else if lower.contains("access is denied") || lower.contains("requires elevation") {
+        "permission denied — run as administrator".to_string()
     } else if trimmed.is_empty() {
         "the command failed without an error message".to_string()
     } else {

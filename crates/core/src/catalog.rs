@@ -56,9 +56,29 @@ pub fn merge_strategies(primary: Vec<Strategy>, fallback: Vec<Strategy>) -> Vec<
     merged
 }
 
-/// Resolves the directory where strategy repositories are cached.
+/// Merges bundled and repository presets using the platform's authoritative
+/// source first.
+///
+/// Windows presets must keep the `--wf-*` capture filters from the bundled
+/// engine, while the shared repository list targets Linux. On Linux the
+/// repository stays primary so downloaded updates can override bundled
+/// presets.
+pub fn merge_strategies_for_platform(
+    platform: Platform,
+    bundled: Vec<Strategy>,
+    repository: Vec<Strategy>,
+) -> Vec<Strategy> {
+    match platform {
+        Platform::Windows => merge_strategies(bundled, repository),
+        Platform::Linux => merge_strategies(repository, bundled),
+    }
+}
+
+/// Resolves the Linux directory where strategy repositories are cached.
 ///
 /// Takes the environment values explicitly so the resolution stays testable.
+/// Production code uses [`strategy_cache_root`], which also knows the Windows
+/// `%LOCALAPPDATA%` layout.
 pub fn resolve_strategy_cache_root(xdg_cache_home: Option<&Path>, home: Option<&Path>) -> PathBuf {
     let base = match (xdg_cache_home, home) {
         (Some(dir), _) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
@@ -68,11 +88,11 @@ pub fn resolve_strategy_cache_root(xdg_cache_home: Option<&Path>, home: Option<&
     base.join("zapret-hub").join("strategies")
 }
 
-/// Strategy repository cache root for the current user.
+/// Strategy repository cache root for the current user and platform.
 pub fn strategy_cache_root() -> PathBuf {
-    let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    resolve_strategy_cache_root(xdg.as_deref(), home.as_deref())
+    crate::paths::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("strategies")
 }
 
 /// Deterministic checkout directory for a strategy repository URL.

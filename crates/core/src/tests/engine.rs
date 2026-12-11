@@ -34,6 +34,53 @@ fn engine_manifest_keeps_absolute_paths_and_defaults() {
 }
 
 #[test]
+fn engine_manifest_reads_the_platform() {
+    let dir = Path::new("/bundle/engines/test");
+    let windows = Engine::from_manifest(
+        "platform = windows\nid = w\nservice = zapret\nprocess = winws2.exe\nbinary = bin/winws2.exe\nversion_file = version.txt\n",
+        dir,
+    )
+    .unwrap();
+    assert_eq!(windows.platform, Platform::Windows);
+    assert_eq!(windows.version_file, Some(dir.join("version.txt")));
+
+    let linux = Engine::from_manifest(
+        "platform = linux\nid = l\nservice = zapret2\nprocess = nfqws2\nbinary = bin/nfqws2\n",
+        dir,
+    )
+    .unwrap();
+    assert_eq!(linux.platform, Platform::Linux);
+
+    let fallback =
+        Engine::from_manifest("id = f\nservice = s\nprocess = p\nbinary = b\n", dir).unwrap();
+    assert_eq!(fallback.platform, Platform::current());
+}
+
+#[test]
+fn system_platform_defaults_stay_separate() {
+    let linux = Engine::system_zapret2();
+    assert_eq!(linux.platform, Platform::Linux);
+    assert_eq!(linux.process, "nfqws2");
+
+    let windows = Engine::system_winws_at(PathBuf::from("/win/zapret"));
+    assert_eq!(windows.platform, Platform::Windows);
+    assert_eq!(windows.service, "zapret");
+    assert_eq!(windows.process, "winws2.exe");
+    assert_eq!(windows.binary, Path::new("/win/zapret/bin/winws2.exe"));
+}
+
+#[test]
+fn manifest_paths_expand_percent_environment_variables() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    assert_eq!(expand_env_path("%PATH%"), path);
+    assert_eq!(
+        expand_env_path("%ZAPRET_HUB_MISSING_TEST_VAR%\\x"),
+        "%ZAPRET_HUB_MISSING_TEST_VAR%\\x"
+    );
+    assert_eq!(expand_env_path("plain"), "plain");
+}
+
+#[test]
 fn engine_manifest_requires_core_fields() {
     let dir = Path::new("/bundle/engines/broken");
     assert!(Engine::from_manifest("id = broken\nservice = s\nbinary = b\n", dir).is_none());
@@ -101,8 +148,10 @@ fn probe_uses_engine_fields() {
         process: "customd".into(),
         binary: PathBuf::from("/opt/custom/dpi"),
         version_args: vec!["--version".into()],
+        version_file: None,
         config: PathBuf::from("/opt/custom/config"),
         root: PathBuf::from("/opt/custom"),
+        platform: Platform::Linux,
     };
     let runner = |program: &str, _args: &[&str]| -> Option<String> {
         match program {

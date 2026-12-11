@@ -59,6 +59,7 @@ fn probe_builds_status_from_commands() {
         pgrep: Some("4242\n"),
         version: Some("nfqws2 v1.2.3\nextra\n"),
         date: Some("09:41:00\n"),
+        ..Default::default()
     };
 
     assert_eq!(
@@ -95,6 +96,98 @@ fn probe_treats_inactive_service_and_empty_version_as_unknown() {
 
     assert!(!status.active);
     assert_eq!(status.version, VERSION_UNKNOWN);
+}
+
+#[test]
+fn probe_windows_reads_tasklist_and_local_time() {
+    let stub = Stub {
+        tasklist: Some("\"winws2.exe\",\"4242\",\"Console\",\"1\",\"18 000 K\"\n"),
+        time: Some(" 9:41:00,12\n"),
+        version: Some("winws2 v2.0.0\n"),
+        ..Default::default()
+    };
+    let engine = windows_engine();
+    let status = ZapretStatus::probe(&stub, &engine);
+
+    assert!(status.active);
+    assert_eq!(status.pid, Some(4242));
+    assert_eq!(status.version, "winws2 v2.0.0");
+    assert_eq!(status.config, engine.config.display().to_string());
+    assert_eq!(status.checked_at, "09:41:00");
+    assert_eq!(status.state_label(), "active");
+    assert_eq!(status.pid_label("winws2.exe"), "winws2.exe · pid 4242");
+}
+
+#[test]
+fn probe_prefers_a_version_file_over_running_the_binary() {
+    let path = std::env::temp_dir().join(format!(
+        "zapret-hub-version-file-test-{}",
+        std::process::id()
+    ));
+    std::fs::write(&path, "winws2 2.0.0\n").unwrap();
+    let mut engine = windows_engine();
+    engine.version_file = Some(path.clone());
+    let stub = Stub {
+        tasklist: Some("\"winws2.exe\",\"7\",\"Console\",\"1\",\"1 K\"\n"),
+        time: Some("10:00:00\n"),
+        ..Default::default()
+    };
+
+    let status = ZapretStatus::probe(&stub, &engine);
+    assert_eq!(status.version, "winws2 2.0.0");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn probe_windows_degrades_when_the_process_is_missing() {
+    let stub = Stub {
+        tasklist: Some("INFO: No tasks are running which match the specified criteria.\n"),
+        time: Some("12:00:00\n"),
+        ..Default::default()
+    };
+    let status = ZapretStatus::probe(&stub, &windows_engine());
+
+    assert!(!status.active);
+    assert_eq!(status.pid, None);
+    assert_eq!(status.version, "winws2.exe not found");
+    assert_eq!(status.checked_at, "12:00:00");
+}
+
+#[test]
+fn parse_tasklist_pid_reads_the_csv_pid_column() {
+    assert_eq!(
+        parse_tasklist_pid("\"winws2.exe\",\"1234\",\"Console\",\"1\",\"1 K\"\n"),
+        Some(1234)
+    );
+    assert_eq!(
+        parse_tasklist_pid(
+            "some header\n\"winws2.exe\",\"77\",\"Console\",\"1\",\"1 K\"\n\"other.exe\",\"88\"\n"
+        ),
+        Some(77)
+    );
+    assert_eq!(parse_tasklist_pid(""), None);
+    assert_eq!(parse_tasklist_pid("INFO: No tasks are running\n"), None);
+    assert_eq!(parse_tasklist_pid("\"winws2.exe\",\"oops\"\n"), None);
+}
+
+#[test]
+fn parse_windows_time_normalizes_fractional_and_short_hours() {
+    assert_eq!(
+        parse_windows_time("12:34:56.78\n").as_deref(),
+        Some("12:34:56")
+    );
+    assert_eq!(
+        parse_windows_time(" 9:05:07,50\n").as_deref(),
+        Some("09:05:07")
+    );
+    assert_eq!(
+        parse_windows_time("23:59:59\n").as_deref(),
+        Some("23:59:59")
+    );
+    assert_eq!(parse_windows_time("24:00:00\n"), None);
+    assert_eq!(parse_windows_time("not a time"), None);
+    assert_eq!(parse_windows_time(""), None);
 }
 
 #[test]

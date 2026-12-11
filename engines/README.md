@@ -26,6 +26,13 @@ engines/
     LICENSE-flowseal.txt Flowseal MIT license
     SOURCE.md            upstream version, artifact and SHA256
     SOURCE-flowseal.md   Flowseal commit, copied files and adaptations
+  zapret2-windows/
+    engine.conf          Windows manifest
+    bin/winws2.exe       Flowseal Windows engine and WinDivert runtime
+    lists/ lua/          Windows presets resources
+    strategies/          winws2 presets with --wf-* filters
+    version.txt          package version shown in the UI
+    README.md            runtime layout and limitations
   tg-ws-proxy/
     proxy/               vendored Flowseal MTProto WebSocket proxy
     requirements.txt     Python dependencies installed by the app
@@ -41,15 +48,19 @@ with `#` are ignored; values may be wrapped in single or double quotes.
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `id` | yes | Stable id, also the engine directory name |
-| `service` | yes | systemd unit checked with `systemctl is-active` |
-| `process` | yes | Process name checked with `pgrep -x` |
+| `service` | yes | systemd unit (`systemctl`) or Windows service (`sc.exe`) |
+| `process` | yes | Process name (`pgrep -x` on Linux, `tasklist` on Windows) |
 | `binary` | yes | Binary invoked with `version_args` |
+| `platform` | no | `linux` or `windows`; defaults to the current build target |
 | `name` | no | UI name, defaults to `id` |
 | `version_args` | no | Space-separated version arguments, defaults to `--version` |
+| `version_file` | no | File that supplies the version when the binary needs elevation |
 | `config` | no | Config path shown in the UI, defaults to `<engine dir>/config` |
 
-Relative `binary` and `config` paths resolve against the engine directory.
-Unknown keys are ignored so newer manifests still load.
+Relative `binary`, `version_file` and `config` paths resolve against the engine
+directory. Paths may contain `%NAME%` environment references (for example
+`%LOCALAPPDATA%`); unknown variables are kept literally. Unknown keys are
+ignored so newer manifests still load.
 
 ## Strategy format
 
@@ -197,10 +208,33 @@ If no bundled manifest is found, the app falls back to the system layout
 The bundled `zapret2` binary is for Linux x86_64. Replace `bin/nfqws2` with the
 matching upstream artifact for another architecture.
 
+## Windows engine
+
+`engines/zapret2-windows/` bundles Flowseal's Windows build: `winws2.exe`,
+`cygwin1.dll`, WinDivert, the fake-packet blobs, `lists/` and `lua/`. Its
+manifest selects `platform = windows`, the `zapret` service and the
+`winws2.exe` process. `version.txt` supplies the version shown in the UI because
+the binary requires administrator rights even for `--version`.
+
+At runtime the app probes the process with `tasklist`, controls the service with
+`sc.exe` through a UAC prompt and uses the Windows `ping`/`curl` flags for
+target checks. **Install service** creates the service with the default preset;
+switching a preset updates the service `binPath` and restarts it.
+
+Windows strategy presets are stored in `strategies/*.strategy` and are generated
+from the Linux presets with the `--wf-tcp-out` / `--wf-udp-out` capture filters
+restored. `check/run-strategy.ps1` checks them by temporarily stopping the
+service, running each preset and restoring the service. The Windows tray is
+implemented with a native Win32 notification-area icon.
+
 ## Current scope
 
-Only the engine binary, its manifest, the strategy presets and their supporting
-lists/Lua/blobs are bundled. The app can install the runtime and the systemd unit
-itself (see above); a checked preset can be applied to the live service through
-`check/apply-strategy.sh`, and the previous config is kept as a timestamped
-`.bak` file next to it.
+On Linux, only the engine binary, its manifest, the strategy presets and their
+supporting lists/Lua/blobs are bundled. The app can install the runtime and the
+systemd unit itself (see above); a checked preset can be applied to the live
+service through `check/apply-strategy.sh`, and the previous config is kept as a
+timestamped `.bak` file next to it.
+
+On Windows the engine is bundled in `engines/zapret2-windows/`. Status probing,
+service installation/control, target checks, strategy checks, traffic counters,
+the tray and automatic strategy switching work.

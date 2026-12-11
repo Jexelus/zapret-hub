@@ -116,11 +116,7 @@ pub fn write_tg_proxy_config(path: &Path, config: &TgProxyConfig) -> Result<(), 
 pub fn random_secret() -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = [0u8; 16];
-    let mut filled = false;
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        filled = file.read_exact(&mut bytes).is_ok();
-    }
-    if !filled {
+    if !fill_random(&mut bytes) {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos() as u64)
@@ -140,6 +136,39 @@ pub fn random_secret() -> String {
         secret.push(HEX[(byte & 0x0f) as usize] as char);
     }
     secret
+}
+
+/// Fills `bytes` from the operating system's random source.
+fn fill_random(bytes: &mut [u8]) -> bool {
+    #[cfg(unix)]
+    let filled = {
+        use std::io::Read;
+
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(bytes))
+            .is_ok()
+    };
+    #[cfg(windows)]
+    let filled = {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+        };
+
+        unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            ) == 0
+        }
+    };
+    #[cfg(not(any(unix, windows)))]
+    let filled = {
+        let _ = bytes;
+        false
+    };
+    filled
 }
 
 /// Command-line arguments for `python -m proxy.tg_ws_proxy`.
@@ -199,22 +228,31 @@ pub fn tg_proxy_bundle(engine: &Engine) -> PathBuf {
 
 /// Persistent Python environment for the Telegram proxy.
 pub fn tg_proxy_venv() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-        })?;
-    Some(base.join("zapret-hub").join("tg-ws-proxy").join("venv"))
+    crate::paths::data_dir().map(|dir| dir.join("tg-ws-proxy").join("venv"))
 }
 
-/// Python executable inside the proxy environment.
+/// Python executable inside the proxy environment for the current platform.
 pub fn tg_proxy_python(venv: &Path) -> PathBuf {
-    venv.join("bin").join("python")
+    tg_proxy_python_on(Platform::current(), venv)
+}
+
+/// Python executable inside the proxy environment for an explicit platform.
+pub fn tg_proxy_python_on(platform: Platform, venv: &Path) -> PathBuf {
+    match platform {
+        Platform::Linux => venv.join("bin").join("python"),
+        Platform::Windows => venv.join("Scripts").join("python.exe"),
+    }
 }
 
 /// Whether the vendored package and its Python environment are present.
 pub fn tg_proxy_ready(bundle: &Path, venv: &Path) -> bool {
-    bundle.join("proxy").join("tg_ws_proxy.py").is_file() && tg_proxy_python(venv).is_file()
+    tg_proxy_ready_on(Platform::current(), bundle, venv)
+}
+
+/// [`tg_proxy_ready`] for an explicit platform.
+pub fn tg_proxy_ready_on(platform: Platform, bundle: &Path, venv: &Path) -> bool {
+    bundle.join("proxy").join("tg_ws_proxy.py").is_file()
+        && tg_proxy_python_on(platform, venv).is_file()
 }
 
 /// Commands that create the environment and install the proxy requirements.
@@ -222,12 +260,24 @@ pub fn tg_proxy_ready(bundle: &Path, venv: &Path) -> bool {
 /// Both variants are safe to re-run: an existing environment is reused instead
 /// of rejecting the setup.
 pub fn tg_proxy_setup_commands(venv: &Path, bundle: &Path, use_uv: bool) -> Vec<Vec<String>> {
+    tg_proxy_setup_commands_on(Platform::current(), venv, bundle, use_uv)
+}
+
+/// [`tg_proxy_setup_commands`] for an explicit platform.
+pub fn tg_proxy_setup_commands_on(
+    platform: Platform,
+    venv: &Path,
+    bundle: &Path,
+    use_uv: bool,
+) -> Vec<Vec<String>> {
     let requirements = bundle
         .join("requirements.txt")
         .to_string_lossy()
         .into_owned();
     let venv_path = venv.to_string_lossy().into_owned();
-    let python = tg_proxy_python(venv).to_string_lossy().into_owned();
+    let python = tg_proxy_python_on(platform, venv)
+        .to_string_lossy()
+        .into_owned();
     if use_uv {
         vec![
             vec![
@@ -249,9 +299,13 @@ pub fn tg_proxy_setup_commands(venv: &Path, bundle: &Path, use_uv: bool) -> Vec<
             ],
         ]
     } else {
+        let system_python = match platform {
+            Platform::Linux => "python3",
+            Platform::Windows => "python",
+        };
         vec![
             vec![
-                "python3".to_string(),
+                system_python.to_string(),
                 "-m".to_string(),
                 "venv".to_string(),
                 venv_path,
@@ -269,12 +323,52 @@ pub fn tg_proxy_setup_commands(venv: &Path, bundle: &Path, use_uv: bool) -> Vec<
     }
 }
 
+/// Whether the app may attach to a proxy it did not start.
+///
+/// Windows never adopts a foreign process: the proxy is always spawned as a
+/// child and its lifetime is tied to the app (a job object kills it even if
+/// the app terminates abruptly). Linux scans `/proc` so a proxy that survived
+/// a restart can be reused instead of starting a second one on an occupied
+/// port.
+pub fn tg_proxy_adoptable(platform: Platform) -> bool {
+    platform != Platform::Windows
+}
+
 /// Finds a running `tg-ws-proxy` that matches `config` by scanning `/proc`.
 ///
 /// This lets the app adopt a proxy that survived a restart instead of trying
-/// to start a second one on an occupied port.
+/// to start a second one on an occupied port. On Windows the proxy is always a
+/// child, so no adoption is attempted.
 pub fn find_tg_proxy(config: &TgProxyConfig) -> Option<u32> {
-    find_tg_proxy_in(Path::new("/proc"), config)
+    if !tg_proxy_adoptable(Platform::current()) {
+        let _ = config;
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        find_tg_proxy_in(Path::new("/proc"), config)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = config;
+        None
+    }
+}
+
+/// Command that asks a proxy process to stop on `platform`.
+///
+/// Windows takes down the whole process tree with `taskkill /T /F` because a
+/// launcher such as the venv `python.exe` may own child processes. Linux sends
+/// `SIGTERM`; the caller escalates to `SIGKILL` if the process stays alive.
+pub fn tg_proxy_stop_command(platform: Platform, pid: u32) -> (&'static str, Vec<String>) {
+    let pid = pid.to_string();
+    match platform {
+        Platform::Linux => ("kill", vec!["-TERM".to_string(), pid]),
+        Platform::Windows => (
+            "taskkill",
+            vec!["/PID".to_string(), pid, "/T".to_string(), "/F".to_string()],
+        ),
+    }
 }
 
 /// Scans `proc_root` for a matching proxy process.

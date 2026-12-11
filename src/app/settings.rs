@@ -36,6 +36,30 @@ impl ZapretHub {
         }
         cx.notify();
     }
+
+    /// Registers or unregisters the app in the platform's login startup list.
+    pub(crate) fn set_autostart(&mut self, checked: bool, cx: &mut Context<Self>) {
+        match set_autostart_enabled(checked) {
+            Ok(()) => {
+                self.autostart = checked;
+                self.autostart_notice = Some(Notice {
+                    ok: true,
+                    text: if checked {
+                        "zapret-hub will start when you sign in".to_string()
+                    } else {
+                        "Autostart disabled".to_string()
+                    },
+                });
+            }
+            Err(err) => {
+                self.autostart_notice = Some(Notice {
+                    ok: false,
+                    text: err,
+                });
+            }
+        }
+        cx.notify();
+    }
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .v_flex()
@@ -99,10 +123,47 @@ impl ZapretHub {
                                 this.set_close_to_tray(*checked, cx)
                             })),
                     )
+                    .children(self.tray_available.load(Ordering::Relaxed).then(|| {
+                        Label::new("System tray is available")
+                            .text_xs()
+                            .text_color(cx.theme().success)
+                    }))
                     .children((!self.tray_available.load(Ordering::Relaxed)).then(|| {
                         Label::new("System tray is not available; the window will close normally")
                             .text_xs()
                             .text_color(cx.theme().danger)
+                    })),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(Label::new("Startup").text_sm().font_medium())
+                    .child(
+                        Label::new("Launch zapret-hub automatically when you sign in")
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        Switch::new("autostart")
+                            .checked(self.autostart)
+                            .label("Start with the system")
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_autostart(*checked, cx)
+                            })),
+                    )
+                    .children(self.autostart_notice.iter().map(|notice| {
+                        Label::new(notice.text.clone())
+                            .text_xs()
+                            .text_color(if notice.ok {
+                                cx.theme().muted_foreground
+                            } else {
+                                cx.theme().danger
+                            })
                     })),
             )
             .into_any_element()
