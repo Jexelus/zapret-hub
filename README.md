@@ -76,14 +76,16 @@
 Вкладка **Telegram** запускает встроенный MTProto WebSocket-прокси
 [Flowseal tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy):
 
-- `Start`, `Stop` и `Restart` управляют Python-процессом из вендоренного
-  пакета, его вывод показывается в live-логе. На Linux уже запущенный прокси
-  (например, после перезапуска приложения или падения) находится по командной
-  строке в `/proc` и подхватывается, поэтому `Stop` и `Restart` продолжают
-  работать. На Windows прокси всегда остаётся дочерним процессом приложения:
-  он добавляется в job object, который завершает его вместе с приложением
-  (включая аварийное), а `Stop` снимает всё дерево процессов через
-  `taskkill /T /F`;
+- `Start`, `Stop` и `Restart` управляют прокси. В релизных архивах вместе с
+  приложением поставляется готовый бинарник
+  `engines/tg-ws-proxy/tg-ws-proxy` (`tg-ws-proxy.exe` на Windows), поэтому
+  Python и виртуальное окружение не нужны; вывод прокси показывается в
+  live-логе. На Linux уже запущенный прокси (например, после перезапуска
+  приложения или падения) находится по командной строке в `/proc` и
+  подхватывается, поэтому `Stop` и `Restart` продолжают работать. На Windows
+  прокси всегда остаётся дочерним процессом приложения: он добавляется в job
+  object, который завершает его вместе с приложением (включая аварийное), а
+  `Stop` снимает всё дерево процессов через `taskkill /T /F`;
 - карточка **Connection** редактирует host, port, secret и необязательный
   Fake TLS domain. Настройки хранятся в
   `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf` (на Windows —
@@ -91,11 +93,13 @@
   32-символьный MTProto secret, а `Copy link` и `Open in Telegram` используют
   получившуюся ссылку `tg://proxy`. Включите прокси в Telegram → Settings →
   Advanced → Connection type → Proxy или импортируйте ссылку;
-- `Install dependencies` создаёт виртуальное окружение в
-  `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv` (на Windows —
-  `%LOCALAPPDATA%\zapret-hub\tg-ws-proxy\venv`) через `uv`, если он есть, иначе
-  `python3 -m venv` (`python -m venv` на Windows), и устанавливает вендоренный
-  `requirements.txt`.
+- `Install dependencies` нужен только сборкам из исходников без бинарника:
+  он создаёт виртуальное окружение в `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv`
+  (на Windows — `%LOCALAPPDATA%\zapret-hub\tg-ws-proxy\venv`) через `uv`, если
+  он есть, иначе `python3 -m venv` (`python -m venv` на Windows), и
+  устанавливает вендоренный `requirements.txt`. Если бинарник найден, кнопка
+  скрыта, а карточка **Runtime** показывает **Proxy binary** вместо **Python
+  environment**.
 
 Прокси работает как вместе с zapret2, так и без него.
 
@@ -427,5 +431,5 @@ cargo test -p zapret-hub-core
   модулям (общие заглушки — в `tests/common.rs`).
 - `engines/` — встроенные DPI-движки, их манифесты, пресеты стратегий, списки и
   цели проверок (по умолчанию `zapret2` и Windows-сборка в
-  `engines/zapret2-windows`), а также вендоренный пакет `tg-ws-proxy` для
-  вкладки Telegram.
+  `engines/zapret2-windows`), а также вендоренный `tg-ws-proxy` и собранный из
+  него бинарник прокси для вкладки Telegram.

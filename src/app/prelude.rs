@@ -38,8 +38,8 @@ pub(crate) use zapret_hub_core::{
     read_active_strategy, read_host_list, read_settings, read_traffic_counters, run_windows_check,
     set_autostart_enabled, settings_path, short_version, strategy_cache_root,
     strategy_install_root, strategy_repo_dir, strategy_repo_search_dir, system_base_dir,
-    system_binary_dir, system_install_state, tg_proxy_adoptable, tg_proxy_args, tg_proxy_bundle,
-    tg_proxy_config_path, tg_proxy_link, tg_proxy_python, tg_proxy_ready, tg_proxy_setup_commands,
+    system_binary_dir, system_install_state, tg_proxy_adoptable, tg_proxy_binary, tg_proxy_bundle,
+    tg_proxy_config_path, tg_proxy_launch, tg_proxy_link, tg_proxy_ready, tg_proxy_setup_commands,
     tg_proxy_venv, write_default_strategy_args, write_host_list, write_settings,
     write_strategy_args, write_tg_proxy_config,
 };

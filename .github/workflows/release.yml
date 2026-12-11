@@ -18,7 +18,7 @@ jobs:
   linux:
     name: Linux build
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: System dependencies
@@ -32,6 +32,28 @@ jobs:
             libxcb1-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build Telegram proxy binary
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r engines/tg-ws-proxy/requirements.txt nuitka zstandard
+          cd engines/tg-ws-proxy
+          python -m nuitka --onefile --assume-yes-for-downloads \
+            --include-package=proxy \
+            --include-package-data=certifi \
+            --output-dir=build-nuitka \
+            --output-filename=tg-ws-proxy \
+            tg_ws_proxy_entry.py
+          if [ -f build-nuitka/tg-ws-proxy.bin ] && [ ! -f build-nuitka/tg-ws-proxy ]; then
+            cp build-nuitka/tg-ws-proxy.bin tg-ws-proxy
+          else
+            cp build-nuitka/tg-ws-proxy tg-ws-proxy
+          fi
+          rm -rf build-nuitka
+          chmod +x tg-ws-proxy
+          ./tg-ws-proxy --help > /dev/null
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
@@ -57,9 +79,33 @@ jobs:
   windows:
     name: Windows build
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build Telegram proxy binary
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r engines/tg-ws-proxy/requirements.txt nuitka zstandard
+          Push-Location engines/tg-ws-proxy
+          python -m nuitka --onefile --assume-yes-for-downloads --msvc=latest `
+            --include-package=proxy `
+            --include-package-data=certifi `
+            --output-dir=build-nuitka `
+            --output-filename=tg-ws-proxy `
+            tg_ws_proxy_entry.py
+          if ($LASTEXITCODE -ne 0) { throw "Nuitka failed with exit code $LASTEXITCODE" }
+          if (!(Test-Path 'build-nuitka/tg-ws-proxy.exe')) {
+            throw 'Nuitka did not produce build-nuitka/tg-ws-proxy.exe'
+          }
+          Copy-Item 'build-nuitka/tg-ws-proxy.exe' 'tg-ws-proxy.exe'
+          Remove-Item -Recurse -Force 'build-nuitka'
+          ./tg-ws-proxy.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "tg-ws-proxy.exe --help failed" }
+          Pop-Location
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:

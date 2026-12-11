@@ -1,19 +1,29 @@
-## zapret-hub 0.2.0
+## zapret-hub 0.3.0
 
-Windows support is out of preview: releases now include a Windows build with
-`zapret-hub.exe`, the vendored `engines/` (winws2, WinDivert, lists, Lua and
-presets), a native notification-area icon and per-user autostart. Linux builds
-continue as before.
+The Telegram proxy now ships as a native executable built from the vendored
+sources with Nuitka. Python and a virtual environment are no longer required on
+the target machine; the app detects the bundled binary automatically and keeps
+the Python fallback for source builds.
 
 ### Downloads
 
-- `zapret-hub-0.2.0-windows-x86_64.zip` — recommended for Windows: unpack it
+- `zapret-hub-0.3.0-windows-x86_64.zip` — recommended for Windows: unpack it
   and run `zapret-hub.exe`. Keep the `engines/` directory next to the exe.
 - `zapret-hub.exe` — standalone executable (still needs an `engines/` directory
   next to it).
-- `zapret-hub-0.2.0-linux-x86_64.tar.gz` — Linux build; unpack and run
+- `zapret-hub-0.3.0-linux-x86_64.tar.gz` — Linux build; unpack and run
   `./zapret-hub`.
 - `.sha256` files are provided for every archive and executable.
+
+### Telegram proxy
+
+- `engines/tg-ws-proxy/` contains a ready-to-run `tg-ws-proxy`
+  (`tg-ws-proxy.exe` on Windows). **Install dependencies** is not needed.
+- The binary is a onefile build: on first start it unpacks itself into the
+  system temporary directory and runs from there. The proxy still keeps its
+  working directory in `engines/tg-ws-proxy/`.
+- When the binary is missing (source builds), the app falls back to the Python
+  package and the `Install dependencies` setup as before.
 
 ### Windows
 
@@ -30,9 +40,9 @@ continue as before.
 1. Verify and unpack the tarball:
 
    ```bash
-   sha256sum -c zapret-hub-0.2.0-linux-x86_64.tar.gz.sha256
-   tar -xzf zapret-hub-0.2.0-linux-x86_64.tar.gz
-   cd zapret-hub-0.2.0-linux-x86_64
+   sha256sum -c zapret-hub-0.3.0-linux-x86_64.tar.gz.sha256
+   tar -xzf zapret-hub-0.3.0-linux-x86_64.tar.gz
+   cd zapret-hub-0.3.0-linux-x86_64
    ./zapret-hub
    ```
 
@@ -46,5 +56,4 @@ continue as before.
   root access via `sudo -n` or `pkexec`.
 - Windows: 10/11 x86_64; administrator rights through UAC for service and
   strategy operations.
-- The Telegram proxy needs Python 3; use **Install dependencies** on the
-  Telegram tab once.
+- Python is not required for the Telegram proxy in release builds.

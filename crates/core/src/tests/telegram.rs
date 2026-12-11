@@ -194,6 +194,120 @@ fn log_buffer_is_bounded() {
     assert!(buffer.is_empty());
 }
 
+#[test]
+fn tg_proxy_binary_is_preferred_over_python() {
+    let dir = temp_proc_dir();
+    let bundle = dir.join("bundle");
+    let venv = dir.join("venv");
+    let empty_venv = dir.join("empty-venv");
+    std::fs::create_dir_all(bundle.join("proxy")).unwrap();
+    std::fs::create_dir_all(venv.join("bin")).unwrap();
+    std::fs::create_dir_all(venv.join("Scripts")).unwrap();
+    std::fs::write(bundle.join("proxy/tg_ws_proxy.py"), b"").unwrap();
+    std::fs::write(venv.join("bin/python"), b"").unwrap();
+    std::fs::write(venv.join("Scripts/python.exe"), b"").unwrap();
+
+    let secret = "ab".repeat(16);
+    let config = tg_config(1443, &secret);
+    let binary_args = vec!["--host", "127.0.0.1", "--port", "1443", "--secret", &secret]
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+
+    assert_eq!(tg_proxy_binary(Platform::Linux, &bundle), None);
+    assert_eq!(tg_proxy_binary(Platform::Windows, &bundle), None);
+    assert_eq!(
+        tg_proxy_launch(Platform::Linux, &bundle, Some(&venv), &config),
+        Some((
+            tg_proxy_python_on(Platform::Linux, &venv),
+            tg_proxy_args(&config)
+        ))
+    );
+    assert_eq!(
+        tg_proxy_launch(Platform::Linux, &bundle, None, &config),
+        None
+    );
+
+    std::fs::write(bundle.join("tg-ws-proxy"), b"").unwrap();
+    assert_eq!(
+        tg_proxy_binary(Platform::Linux, &bundle),
+        Some(bundle.join("tg-ws-proxy"))
+    );
+    assert_eq!(tg_proxy_binary(Platform::Windows, &bundle), None);
+    assert!(tg_proxy_ready_on(Platform::Linux, &bundle, &empty_venv));
+    assert_eq!(
+        tg_proxy_launch(Platform::Linux, &bundle, Some(&venv), &config),
+        Some((bundle.join("tg-ws-proxy"), binary_args.clone()))
+    );
+
+    let fake = TgProxyConfig {
+        fake_tls_domain: "example.com".into(),
+        ..config.clone()
+    };
+    let (program, args) = tg_proxy_launch(Platform::Linux, &bundle, None, &fake).unwrap();
+    assert_eq!(program, bundle.join("tg-ws-proxy"));
+    assert!(args.ends_with(&["--fake-tls-domain".to_string(), "example.com".to_string()]));
+
+    std::fs::write(bundle.join("tg-ws-proxy.exe"), b"").unwrap();
+    assert_eq!(
+        tg_proxy_binary(Platform::Windows, &bundle),
+        Some(bundle.join("tg-ws-proxy.exe"))
+    );
+    assert_eq!(
+        tg_proxy_launch(Platform::Windows, &bundle, Some(&venv), &config),
+        Some((bundle.join("tg-ws-proxy.exe"), binary_args))
+    );
+
+    std::fs::remove_file(bundle.join("tg-ws-proxy")).unwrap();
+    std::fs::remove_file(bundle.join("tg-ws-proxy.exe")).unwrap();
+    assert_eq!(
+        tg_proxy_launch(Platform::Windows, &bundle, Some(&venv), &config),
+        Some((
+            tg_proxy_python_on(Platform::Windows, &venv),
+            tg_proxy_args(&config)
+        ))
+    );
+    assert_eq!(
+        tg_proxy_launch(Platform::Linux, &bundle, Some(&empty_venv), &config),
+        None
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn find_tg_proxy_matches_the_bundled_binary() {
+    let root = temp_proc_dir();
+    let secret = "ab".repeat(16);
+    let config = tg_config(1443, &secret);
+    write_cmdline(
+        &root,
+        "555",
+        &[
+            "/opt/zapret-hub/engines/tg-ws-proxy/tg-ws-proxy",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "1443",
+            "--secret",
+            &secret,
+        ],
+    );
+    write_cmdline(
+        &root,
+        "556",
+        &[
+            "/opt/zapret-hub/engines/tg-ws-proxy/tg-ws-proxy-helper",
+            "--port",
+            "1443",
+            "--secret",
+            &secret,
+        ],
+    );
+
+    assert_eq!(find_tg_proxy_in(&root, &config), Some(555));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn temp_proc_dir() -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

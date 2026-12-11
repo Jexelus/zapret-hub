@@ -62,26 +62,21 @@ impl ZapretHub {
             cx.notify();
             return;
         }
-        let Some(venv) = &self.tg_venv else {
-            self.tg_notice = Some(Notice {
-                ok: false,
-                text: "No data directory for the Python environment".to_string(),
-            });
-            cx.notify();
-            return;
-        };
-        if !tg_proxy_ready(&self.tg_bundle, venv) {
+        let Some((program, args)) = tg_proxy_launch(
+            self.engine.platform,
+            &self.tg_bundle,
+            self.tg_venv.as_deref(),
+            &self.tg_config,
+        ) else {
             self.tg_notice = Some(Notice {
                 ok: false,
                 text: "Install the proxy dependencies first".to_string(),
             });
             cx.notify();
             return;
-        }
+        };
 
-        let python = tg_proxy_python(venv);
-        let args = tg_proxy_args(&self.tg_config);
-        let mut command = quiet_command(&python);
+        let mut command = quiet_command(&program);
         command
             .args(&args)
             .current_dir(&self.tg_bundle)
@@ -298,13 +293,18 @@ impl ZapretHub {
             .tg_external_pid
             .or_else(|| self.tg_child.as_ref().map(Child::id));
         let running = pid.is_some();
-        let ready = self
-            .tg_venv
-            .as_deref()
-            .map(|venv| tg_proxy_ready(&self.tg_bundle, venv))
-            .unwrap_or(false);
+        let binary = tg_proxy_binary(self.engine.platform, &self.tg_bundle);
+        let ready = binary.is_some()
+            || self
+                .tg_venv
+                .as_deref()
+                .is_some_and(|venv| tg_proxy_ready(&self.tg_bundle, venv));
         let link = tg_proxy_link(&self.tg_config);
         let bundle_label = self.tg_bundle.display().to_string();
+        let binary_label = binary
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
         let venv_label = self
             .tg_venv
             .as_ref()
@@ -446,7 +446,7 @@ impl ZapretHub {
                                                         self.tg_setup_busy
                                                             .then(|| Spinner::new().small()),
                                                     )
-                                                    .child(
+                                                    .children(binary.is_none().then(|| {
                                                         Button::new("tg-install")
                                                             .label(if self.tg_setup_busy {
                                                                 "Installing…"
@@ -459,8 +459,8 @@ impl ZapretHub {
                                                             .disabled(self.tg_setup_busy)
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.setup_tg_proxy(cx)
-                                                            })),
-                                                    ),
+                                                            }))
+                                                    })),
                                             ),
                                     )
                                     .children(self.tg_notice.iter().map(|notice| {
@@ -631,7 +631,9 @@ impl ZapretHub {
                                                         Label::new("Runtime").text_sm().font_medium(),
                                                     )
                                                     .child(
-                                                        Label::new(if ready {
+                                                        Label::new(if binary.is_some() {
+                                                            "Bundled binary".to_string()
+                                                        } else if ready {
                                                             "Dependencies installed".to_string()
                                                         } else {
                                                             "Dependencies missing".to_string()
@@ -647,11 +649,18 @@ impl ZapretHub {
                                             .child(self.dot(cx)),
                                     )
                                     .child(self.field("Bundle", &bundle_label, cx))
-                                    .child(self.field("Python environment", &venv_label, cx))
+                                    .children(binary.is_some().then(|| {
+                                        self.field("Proxy binary", &binary_label, cx)
+                                    }))
+                                    .children(binary.is_none().then(|| {
+                                        self.field("Python environment", &venv_label, cx)
+                                    }))
                                     .child(
-                                        Label::new(
-                                            "Setup uses uv when available, otherwise python3 -m venv",
-                                        )
+                                        Label::new(if binary.is_some() {
+                                            "The bundled executable runs without a Python installation"
+                                        } else {
+                                            "Setup uses uv when available, otherwise python3 -m venv"
+                                        })
                                         .text_xs()
                                         .text_color(muted),
                                     ),
@@ -725,13 +734,18 @@ impl ZapretHub {
                                                 div()
                                                     .v_flex()
                                                     .w_full()
-                                                    .children(log_lines.into_iter().map(|line| {
-                                                        Label::new(line)
-                                                            .text_xs()
-                                                            .font_family(mono.clone())
-                                                            .whitespace_nowrap()
-                                                            .text_ellipsis()
-                                                    }))
+                                                    .children(
+                                                        log_lines.into_iter().enumerate().map(
+                                                            |(index, line)| {
+                                                                Label::new(line)
+                                                                    .id(format!("tg-log-{index}"))
+                                                                    .text_xs()
+                                                                    .font_family(mono.clone())
+                                                                    .whitespace_nowrap()
+                                                                    .text_ellipsis()
+                                                            },
+                                                        ),
+                                                    )
                                                     .into_any_element()
                                             }),
                                     ),

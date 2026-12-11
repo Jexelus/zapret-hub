@@ -32,7 +32,9 @@ Linux, `sc.exe`/UAC на Windows.
   `winws2.exe`, WinDivert, списки, Lua, `strategies/*.strategy` с `--wf-*`
   фильтрами, лицензия и сведения об источнике.
 - `engines/tg-ws-proxy/` — вендоренный пакет Flowseal `tg-ws-proxy` (MIT),
-  который запускает вкладка **Telegram**.
+  который запускает вкладка **Telegram**; релизные архивы содержат собранный
+  Nuitka-бинарник `tg-ws-proxy` (`tg-ws-proxy.exe` на Windows), Python для него
+  не требуется.
 - `AGENTS.md` — этот файл.
 
 Правило разделения: если код можно проверить без окна — он должен жить в

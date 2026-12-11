@@ -173,22 +173,26 @@ fn fill_random(bytes: &mut [u8]) -> bool {
 
 /// Command-line arguments for `python -m proxy.tg_ws_proxy`.
 pub fn tg_proxy_args(config: &TgProxyConfig) -> Vec<String> {
-    let mut args = vec![
-        "-m".to_string(),
-        "proxy.tg_ws_proxy".to_string(),
+    let mut args = vec!["-m".to_string(), "proxy.tg_ws_proxy".to_string()];
+    push_tg_proxy_flags(&mut args, config);
+    args
+}
+
+/// Arguments shared by the Python module and the compiled binary.
+fn push_tg_proxy_flags(args: &mut Vec<String>, config: &TgProxyConfig) {
+    args.extend([
         "--host".to_string(),
         config.host.clone(),
         "--port".to_string(),
         config.port.to_string(),
         "--secret".to_string(),
         config.secret.clone(),
-    ];
+    ]);
     let domain = config.fake_tls_domain.trim();
     if !domain.is_empty() {
         args.push("--fake-tls-domain".to_string());
         args.push(domain.to_string());
     }
-    args
 }
 
 /// `tg://proxy` link that Telegram Desktop can import.
@@ -244,15 +248,61 @@ pub fn tg_proxy_python_on(platform: Platform, venv: &Path) -> PathBuf {
     }
 }
 
-/// Whether the vendored package and its Python environment are present.
+/// Prebuilt `tg-ws-proxy` executable inside `bundle` for `platform`, if present.
+///
+/// Release archives ship a Nuitka-built binary next to the Python sources so
+/// the proxy runs without a Python environment.
+pub fn tg_proxy_binary(platform: Platform, bundle: &Path) -> Option<PathBuf> {
+    let name = match platform {
+        Platform::Linux => "tg-ws-proxy",
+        Platform::Windows => "tg-ws-proxy.exe",
+    };
+    let path = bundle.join(name);
+    path.is_file().then_some(path)
+}
+
+/// Whether the proxy can run from the vendored package or a bundled binary.
 pub fn tg_proxy_ready(bundle: &Path, venv: &Path) -> bool {
     tg_proxy_ready_on(Platform::current(), bundle, venv)
 }
 
 /// [`tg_proxy_ready`] for an explicit platform.
+///
+/// A bundled binary is enough on its own; otherwise the Python package and the
+/// environment's interpreter must both exist.
 pub fn tg_proxy_ready_on(platform: Platform, bundle: &Path, venv: &Path) -> bool {
-    bundle.join("proxy").join("tg_ws_proxy.py").is_file()
-        && tg_proxy_python_on(platform, venv).is_file()
+    tg_proxy_binary(platform, bundle).is_some()
+        || (bundle.join("proxy").join("tg_ws_proxy.py").is_file()
+            && tg_proxy_python_on(platform, venv).is_file())
+}
+
+/// Program and arguments that launch the proxy for `config`.
+///
+/// A bundled binary always wins over the Python package because it works
+/// without a Python installation. Without a binary the function falls back to
+/// the environment's interpreter running `-m proxy.tg_ws_proxy`.
+pub fn tg_proxy_launch(
+    platform: Platform,
+    bundle: &Path,
+    venv: Option<&Path>,
+    config: &TgProxyConfig,
+) -> Option<(PathBuf, Vec<String>)> {
+    if let Some(binary) = tg_proxy_binary(platform, bundle) {
+        return Some((binary, tg_proxy_binary_args(config)));
+    }
+    let venv = venv?;
+    if !bundle.join("proxy").join("tg_ws_proxy.py").is_file() {
+        return None;
+    }
+    let python = tg_proxy_python_on(platform, venv);
+    python.is_file().then(|| (python, tg_proxy_args(config)))
+}
+
+/// Arguments for the compiled proxy binary (no `-m proxy.tg_ws_proxy`).
+fn tg_proxy_binary_args(config: &TgProxyConfig) -> Vec<String> {
+    let mut args = Vec::new();
+    push_tg_proxy_flags(&mut args, config);
+    args
 }
 
 /// Commands that create the environment and install the proxy requirements.
@@ -409,7 +459,8 @@ fn tg_proxy_args_match(args: &[String], config: &TgProxyConfig) -> bool {
     let runs_module = args
         .windows(2)
         .any(|pair| pair[0] == "-m" && pair[1] == "proxy.tg_ws_proxy")
-        || args.iter().any(|arg| arg.ends_with("proxy/tg_ws_proxy.py"));
+        || args.iter().any(|arg| arg.ends_with("proxy/tg_ws_proxy.py"))
+        || args.first().is_some_and(|arg| is_tg_proxy_binary(arg));
     if !runs_module {
         return false;
     }
@@ -417,6 +468,14 @@ fn tg_proxy_args_match(args: &[String], config: &TgProxyConfig) -> bool {
     let port_matches =
         arg_value(args, "--port").and_then(|value| value.parse::<u16>().ok()) == Some(config.port);
     port_matches && arg_value(args, "--secret") == Some(config.secret.as_str())
+}
+
+/// Whether `path` looks like the released proxy executable.
+fn is_tg_proxy_binary(path: &str) -> bool {
+    matches!(
+        Path::new(path).file_name().and_then(|name| name.to_str()),
+        Some("tg-ws-proxy" | "tg-ws-proxy.exe")
+    )
 }
 
 /// Value that follows `flag` in an argument list.

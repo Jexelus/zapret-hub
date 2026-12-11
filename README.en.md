@@ -76,10 +76,14 @@ them (`Restart` on the Engine tab, or the tray menu).
 The **Telegram** tab runs the bundled [Flowseal
 tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) MTProto WebSocket proxy:
 
-- `Start`, `Stop` and `Restart` manage a Python process launched from the
-  vendored package, with its output shown in a live log card. A proxy that is
-  already running (for example after an app restart or a crash) is detected by
-  its `/proc` command line and adopted, so `Stop` and `Restart` keep working;
+- `Start`, `Stop` and `Restart` manage the proxy. Release archives ship a
+  ready-to-run `engines/tg-ws-proxy/tg-ws-proxy` (`tg-ws-proxy.exe` on Windows),
+  so no Python installation or virtual environment is needed; the proxy output
+  is shown in a live log card. On Linux a proxy that is already running (for
+  example after an app restart or a crash) is detected by its `/proc` command
+  line and adopted, so `Stop` and `Restart` keep working; on Windows the proxy
+  always remains the app's child process and is terminated together with the app
+  by its job object.
 - the **Connection** card edits host, port, secret and the optional Fake TLS
   domain. Settings are stored in
   `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf` (`%APPDATA%\zapret-hub\tg-proxy.conf`
@@ -87,11 +91,14 @@ tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) MTProto WebSocket proxy:
   32-character MTProto secret, while `Copy link` and `Open in Telegram` use the
   resulting `tg://proxy` link. Enable the proxy in Telegram → Settings →
   Advanced → Connection type → Proxy, or import the link;
-- `Install dependencies` creates a virtual environment at
+- `Install dependencies` is only needed for source builds without the binary:
+  it creates a virtual environment at
   `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv`
   (`%LOCALAPPDATA%\zapret-hub\tg-ws-proxy\venv` on Windows) with `uv` when
   available, otherwise `python3 -m venv` (`python -m venv` on Windows), and
-  installs the vendored `requirements.txt`.
+  installs the vendored `requirements.txt`. When the binary is present, the
+  button is hidden and the **Runtime** card shows **Proxy binary** instead of
+  **Python environment**.
 
 The proxy works with or without zapret2 running.
 
@@ -413,5 +420,5 @@ GPUI, so it is slow).
   across `tests/` by module (shared stubs live in `tests/common.rs`).
 - `engines/` — bundled DPI engines, their manifests, strategy presets, lists
   and check targets (default: `zapret2`, plus the Windows build in
-  `engines/zapret2-windows`), and the vendored `tg-ws-proxy` package used by the
-  Telegram tab.
+  `engines/zapret2-windows`), and the vendored `tg-ws-proxy` source together
+  with its compiled proxy binary used by the Telegram tab.
