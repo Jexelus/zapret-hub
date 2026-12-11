@@ -80,13 +80,66 @@ impl CommandRunner for SystemCommands {
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             },
             Err(err) => CommandOutcome {
-                success: false,
-                code: None,
-                stdout: String::new(),
                 stderr: err.to_string(),
+                ..Default::default()
             },
         }
     }
+}
+
+/// Result of a command whose stdout was consumed line by line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StreamedCommand {
+    /// Whether the process exited successfully.
+    pub success: bool,
+    /// Everything the process wrote to stderr.
+    pub stderr: String,
+}
+
+/// Runs `program` and calls `on_line` for every complete stdout line.
+///
+/// Unlike [`CommandRunner::run`], this delivers output while the process is
+/// still running, so strategy checks can update per-preset results as soon as
+/// each preset finishes. Stderr is collected on a separate thread, otherwise a
+/// chatty process could fill the pipe and block.
+pub fn stream_command<F>(
+    program: &str,
+    args: &[&str],
+    mut on_line: F,
+) -> Result<StreamedCommand, String>
+where
+    F: FnMut(&str),
+{
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+
+    let mut child = quiet_command(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("{program}: {err}"))?;
+
+    let stderr = child.stderr.take();
+    let stderr_reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_string(&mut text);
+        }
+        text
+    });
+
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            on_line(&line);
+        }
+    }
+
+    let status = child.wait().map_err(|err| format!("{program}: {err}"))?;
+    Ok(StreamedCommand {
+        success: status.success(),
+        stderr: stderr_reader.join().unwrap_or_default(),
+    })
 }
 
 /// Result of running a command that reports success separately from output.

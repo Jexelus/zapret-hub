@@ -30,44 +30,38 @@ pub enum SandboxLine {
 
 /// Parses the tab-separated output of `check/run-strategy.sh`.
 pub fn parse_sandbox_output(text: &str) -> Vec<SandboxLine> {
-    let mut lines = Vec::new();
-    for line in text.lines() {
-        let mut fields = line.split('\t');
-        match fields.next() {
-            Some("probe") => {
-                let Some(strategy_id) = fields.next() else {
-                    continue;
-                };
-                let Some(target) = fields.next() else {
-                    continue;
-                };
-                let Some(protocol) = fields.next().and_then(check_protocol_from_label) else {
-                    continue;
-                };
-                let Some(status) = fields.next().and_then(check_status_from_label) else {
-                    continue;
-                };
-                lines.push(SandboxLine::Probe(SandboxProbe {
-                    strategy_id: strategy_id.to_string(),
-                    target: target.to_string(),
-                    protocol,
-                    status,
-                }));
-            }
-            Some("failed") => {
-                let Some(strategy_id) = fields.next() else {
-                    continue;
-                };
-                let message = fields.collect::<Vec<_>>().join("\t");
-                lines.push(SandboxLine::StrategyFailed {
-                    strategy_id: strategy_id.to_string(),
-                    message,
-                });
-            }
-            _ => {}
+    text.lines().filter_map(parse_sandbox_line).collect()
+}
+
+/// Parses one result line produced while a check is running.
+///
+/// Lines that are not `probe` or `failed` records are ignored, which lets the
+/// caller stream stdout without filtering engine or PowerShell noise.
+pub fn parse_sandbox_line(line: &str) -> Option<SandboxLine> {
+    let mut fields = line.split('\t');
+    match fields.next()? {
+        "probe" => {
+            let strategy_id = fields.next()?;
+            let target = fields.next()?;
+            let protocol = fields.next().and_then(check_protocol_from_label)?;
+            let status = fields.next().and_then(check_status_from_label)?;
+            Some(SandboxLine::Probe(SandboxProbe {
+                strategy_id: strategy_id.to_string(),
+                target: target.to_string(),
+                protocol,
+                status,
+            }))
         }
+        "failed" => {
+            let strategy_id = fields.next()?;
+            let message = fields.collect::<Vec<_>>().join("\t");
+            Some(SandboxLine::StrategyFailed {
+                strategy_id: strategy_id.to_string(),
+                message,
+            })
+        }
+        _ => None,
     }
-    lines
 }
 
 /// Successful result of `check/apply-strategy.sh`.

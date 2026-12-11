@@ -311,3 +311,51 @@ fn default_run_reports_success_from_stdout() {
     assert!(present.run("tool", &[]).success);
     assert!(!absent.run("tool", &[]).success);
 }
+
+#[cfg(unix)]
+#[test]
+fn stream_command_delivers_lines_before_the_process_exits() {
+    let started = std::time::Instant::now();
+    let mut first_at = None;
+    let mut lines = Vec::new();
+    let outcome = stream_command(
+        "sh",
+        &["-c", "printf 'one\\n'; sleep 2; printf 'two\\n'"],
+        |line| {
+            if first_at.is_none() {
+                first_at = Some(started.elapsed());
+            }
+            lines.push(line.to_string());
+        },
+    )
+    .unwrap();
+
+    let first_at = first_at.expect("first line");
+    assert!(
+        first_at < Duration::from_millis(1500),
+        "the first line must arrive while the command is still running"
+    );
+    assert_eq!(lines, ["one", "two"]);
+    assert!(outcome.success);
+    assert!(outcome.stderr.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn stream_command_captures_stderr_and_exit_status() {
+    let mut lines = Vec::new();
+    let outcome = stream_command("sh", &["-c", "echo out; echo err >&2; exit 3"], |line| {
+        lines.push(line.to_string())
+    })
+    .unwrap();
+
+    assert_eq!(lines, ["out"]);
+    assert!(!outcome.success);
+    assert!(outcome.stderr.contains("err"));
+}
+
+#[test]
+fn stream_command_reports_spawn_failures() {
+    let error = stream_command("zapret-hub-definitely-missing-binary", &[], |_| {}).unwrap_err();
+    assert!(error.contains("zapret-hub-definitely-missing-binary"));
+}

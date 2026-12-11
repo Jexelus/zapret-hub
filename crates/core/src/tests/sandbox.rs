@@ -42,6 +42,29 @@ fn parse_sandbox_output_reads_probes_and_failures() {
 }
 
 #[test]
+fn parse_sandbox_line_reads_streamed_results() {
+    assert_eq!(
+        parse_sandbox_line("probe\tid\tSite\tTLS1.3\tOK"),
+        Some(SandboxLine::Probe(SandboxProbe {
+            strategy_id: "id".into(),
+            target: "Site".into(),
+            protocol: CheckProtocol::Tls13,
+            status: CheckStatus::Ok,
+        }))
+    );
+    assert_eq!(
+        parse_sandbox_line("failed\tid\tengine exited"),
+        Some(SandboxLine::StrategyFailed {
+            strategy_id: "id".into(),
+            message: "engine exited".into(),
+        })
+    );
+    assert_eq!(parse_sandbox_line("engine log noise"), None);
+    assert_eq!(parse_sandbox_line("probe\tid\tSite"), None);
+    assert_eq!(parse_sandbox_line("probe\tid\tSite\tHTTP\tBROKEN"), None);
+}
+
+#[test]
 fn prepare_sandbox_copies_engine_and_writes_inputs() {
     let root = std::env::temp_dir().join(format!("zapret-hub-sandbox-test-{}", std::process::id()));
     let work = root.join("work");

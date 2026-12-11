@@ -1,12 +1,18 @@
-## zapret-hub 0.4.2
+## zapret-hub 0.4.3
 
-Settings is now split into **Appearance**, **Window**, **Startup** and **Paths**
-categories instead of one long page. **Appearance** holds the theme, **Window**
-the close-to-tray behavior, **Startup** the application and Telegram proxy
-autostart, and **Paths** the **Open** buttons for the engine and strategies
-folders. Before the service is installed the paths point at the downloaded
-bundle; after **Install service** they switch to the persistent installation
-(`C:\ProgramData\zapret` or `/opt/zapret2`).
+Strategy checks now stream results: after **Check all**, every preset card updates
+as soon as that preset finishes instead of waiting for the whole batch. On Linux
+the sandbox script's stdout is read line by line; on Windows the elevated check's
+`results.tsv` is polled while it runs. The progress notice shows how many presets
+are already checked and reminds that the Windows service is paused.
+
+Settings is split into **Appearance**, **Window**, **Startup** and **Paths**
+categories. **Appearance** holds the theme, **Window** the close-to-tray
+behavior, **Startup** the application and Telegram proxy autostart, and **Paths**
+the **Open** buttons for the engine and strategies folders. Before the service
+is installed the paths point at the downloaded bundle; after **Install service**
+they switch to the persistent installation (`C:\ProgramData\zapret` or
+`/opt/zapret2`).
 
 zapret-hub still works as a single executable. The DPI engine, strategies and
 the Telegram proxy are downloaded from GitHub on demand with a button and
@@ -17,12 +23,12 @@ the exe.
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.2-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.3-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.2-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.3-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-0.4.2-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.2-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.3-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.3-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 

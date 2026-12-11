@@ -103,6 +103,7 @@ impl ZapretHub {
         for strategy in &strategies {
             self.sandbox_checks
                 .insert(strategy.id.clone(), CheckUi::Running);
+            self.sandbox_probes.remove(&strategy.id);
         }
         let ids: Vec<String> = strategies.iter().map(|s| s.id.clone()).collect();
         let total = strategies.len();
@@ -125,101 +126,201 @@ impl ZapretHub {
 
         let engine = self.engine.clone();
         let targets = self.check_targets.clone();
+        let requested = ids.clone();
+        let modal_id = modal_id.clone();
+        let (events, receiver) = async_channel::unbounded::<SandboxEvent>();
+        std::thread::spawn(move || run_sandbox_streaming(engine, strategies, targets, events));
+
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { run_sandbox_blocking(engine, strategies, targets) })
-                .await;
-            this.update(cx, |view, cx| {
-                view.sandbox_busy = false;
-                view.apply_sandbox_result(result, &ids);
-                if let Some(id) = modal_id {
-                    view.check_modal = Some(id);
+            let mut probes_per_strategy = 0usize;
+            let mut finished = false;
+            while let Ok(event) = receiver.recv().await {
+                if let SandboxEvent::Started {
+                    probes_per_strategy: expected,
+                } = &event
+                {
+                    probes_per_strategy = *expected;
                 }
-                cx.notify();
-            })
-            .ok();
+                let done = this
+                    .update(cx, |view, cx| {
+                        let done = view.apply_sandbox_event(
+                            event,
+                            probes_per_strategy,
+                            &requested,
+                            modal_id.as_deref(),
+                        );
+                        cx.notify();
+                        done
+                    })
+                    .unwrap_or(true);
+                if done {
+                    finished = true;
+                    break;
+                }
+            }
+            if !finished {
+                this.update(cx, |view, cx| {
+                    view.sandbox_busy = false;
+                    view.sandbox_notice = Some(Notice {
+                        ok: false,
+                        text: "strategy check stopped unexpectedly".to_string(),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            }
         })
         .detach();
     }
 
-    pub(crate) fn apply_sandbox_result(
+    /// Applies one streamed check event and returns `true` after the final one.
+    fn apply_sandbox_event(
         &mut self,
-        result: Result<Vec<SandboxLine>, String>,
-        ids: &[String],
-    ) {
-        for id in ids {
-            self.sandbox_probes.remove(id);
-        }
-        match result {
-            Ok(lines) => {
-                let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
-                let mut failures: HashMap<String, String> = HashMap::new();
-                let mut probes: HashMap<String, Vec<SandboxProbe>> = HashMap::new();
-                for line in lines {
-                    match line {
-                        SandboxLine::Probe(probe) => {
-                            let entry = counts.entry(probe.strategy_id.clone()).or_insert((0, 0));
-                            entry.1 += 1;
-                            if probe.status.is_ok() {
-                                entry.0 += 1;
-                            }
-                            probes
-                                .entry(probe.strategy_id.clone())
-                                .or_default()
-                                .push(probe);
+        event: SandboxEvent,
+        expected: usize,
+        requested: &[String],
+        modal_id: Option<&str>,
+    ) -> bool {
+        match event {
+            SandboxEvent::Started { .. } => {}
+            SandboxEvent::Line(SandboxLine::Probe(probe)) => {
+                let id = probe.strategy_id.clone();
+                if matches!(
+                    self.sandbox_checks.get(&id),
+                    Some(CheckUi::Done { .. } | CheckUi::Failed(_))
+                ) {
+                    return false;
+                }
+
+                let (ok, total) = {
+                    let probes = self.sandbox_probes.entry(id.clone()).or_default();
+                    probes.push(probe);
+                    (
+                        probes.iter().filter(|probe| probe.status.is_ok()).count(),
+                        probes.len(),
+                    )
+                };
+                if expected > 0 && total >= expected {
+                    self.sandbox_checks.insert(id, CheckUi::Done { ok, total });
+                    self.refresh_sandbox_progress(requested);
+                }
+            }
+            SandboxEvent::Line(SandboxLine::StrategyFailed {
+                strategy_id,
+                message,
+            }) => {
+                if strategy_id == "*" {
+                    for id in requested {
+                        if !matches!(self.sandbox_checks.get(id), Some(CheckUi::Done { .. })) {
+                            self.sandbox_checks
+                                .insert(id.clone(), CheckUi::Failed(shorten(&message, 140)));
                         }
-                        SandboxLine::StrategyFailed {
-                            strategy_id,
-                            message,
-                        } => {
-                            failures.insert(strategy_id, message);
-                        }
+                    }
+                    self.sandbox_notice = Some(Notice {
+                        ok: false,
+                        text: shorten(&message, 240),
+                    });
+                } else {
+                    self.sandbox_checks
+                        .insert(strategy_id, CheckUi::Failed(shorten(&message, 140)));
+                    self.refresh_sandbox_progress(requested);
+                }
+            }
+            SandboxEvent::Failed(message) => {
+                for id in requested {
+                    if !matches!(self.sandbox_checks.get(id), Some(CheckUi::Done { .. })) {
+                        self.sandbox_checks
+                            .insert(id.clone(), CheckUi::Failed(shorten(&message, 140)));
+                    }
+                }
+                self.sandbox_notice = Some(Notice {
+                    ok: false,
+                    text: shorten(&message, 240),
+                });
+            }
+            SandboxEvent::Finished => {
+                for id in requested {
+                    if matches!(
+                        self.sandbox_checks.get(id),
+                        Some(CheckUi::Done { .. } | CheckUi::Failed(_))
+                    ) {
+                        continue;
+                    }
+                    let probes = self.sandbox_probes.get(id).cloned().unwrap_or_default();
+                    if probes.is_empty() {
+                        self.sandbox_checks
+                            .insert(id.clone(), CheckUi::Failed("no probes ran".to_string()));
+                    } else {
+                        let ok = probes.iter().filter(|probe| probe.status.is_ok()).count();
+                        self.sandbox_checks.insert(
+                            id.clone(),
+                            CheckUi::Done {
+                                ok,
+                                total: probes.len(),
+                            },
+                        );
                     }
                 }
 
                 let mut ok_total = 0;
                 let mut total = 0;
-                for id in ids {
-                    self.sandbox_probes
-                        .insert(id.clone(), probes.remove(id).unwrap_or_default());
-                    if let Some(message) = failures.remove(id) {
-                        self.sandbox_checks
-                            .insert(id.clone(), CheckUi::Failed(shorten(&message, 140)));
-                        continue;
+                for id in requested {
+                    if let Some(probes) = self.sandbox_probes.get(id) {
+                        ok_total += probes.iter().filter(|probe| probe.status.is_ok()).count();
+                        total += probes.len();
                     }
-                    match counts.remove(id) {
-                        Some((ok, probes)) if probes > 0 => {
-                            ok_total += ok;
-                            total += probes;
-                            self.sandbox_checks
-                                .insert(id.clone(), CheckUi::Done { ok, total: probes });
-                        }
-                        _ => {
-                            self.sandbox_checks
-                                .insert(id.clone(), CheckUi::Failed("no probes ran".to_string()));
-                        }
-                    }
+                }
+                if !self
+                    .sandbox_notice
+                    .as_ref()
+                    .is_some_and(|notice| !notice.ok)
+                {
+                    let any_failed = requested
+                        .iter()
+                        .any(|id| matches!(self.sandbox_checks.get(id), Some(CheckUi::Failed(_))));
+                    self.sandbox_notice = Some(Notice {
+                        ok: total > 0 && ok_total == total && !any_failed,
+                        text: if total == 0 {
+                            "no probe results returned".to_string()
+                        } else {
+                            format!("{ok_total}/{total} probes OK")
+                        },
+                    });
                 }
 
-                self.sandbox_notice = Some(Notice {
-                    ok: total > 0 && ok_total == total,
-                    text: if total == 0 {
-                        "no probe results returned".to_string()
-                    } else {
-                        format!("{ok_total}/{total} probes OK")
-                    },
-                });
-            }
-            Err(err) => {
-                for id in ids {
-                    self.sandbox_checks
-                        .insert(id.clone(), CheckUi::Failed(err.clone()));
+                if let Some(id) = modal_id {
+                    self.check_modal = Some(id.to_string());
                 }
-                self.sandbox_notice = Some(Notice {
-                    ok: false,
-                    text: err,
-                });
+                self.sandbox_busy = false;
+                return true;
             }
+        }
+        false
+    }
+
+    fn refresh_sandbox_progress(&mut self, requested: &[String]) {
+        let finished = requested
+            .iter()
+            .filter(|id| {
+                matches!(
+                    self.sandbox_checks.get(*id),
+                    Some(CheckUi::Done { .. } | CheckUi::Failed(_))
+                )
+            })
+            .count();
+        if finished < requested.len() {
+            self.sandbox_notice = Some(Notice {
+                ok: true,
+                text: format!(
+                    "Checked {finished}/{} presets…{}",
+                    requested.len(),
+                    if self.engine.platform == Platform::Windows {
+                        " (zapret service paused)"
+                    } else {
+                        ""
+                    }
+                ),
+            });
         }
     }
 

@@ -1,6 +1,8 @@
 use crate::app::prelude::*;
 use crate::app::*;
 
+use std::time::Duration;
+
 pub(crate) fn load_check_targets(engine: &Engine) -> Vec<CheckTarget> {
     std::fs::read_to_string(engine.check_dir().join("targets.txt"))
         .ok()
@@ -35,74 +37,254 @@ fn temp_work_dir(prefix: &str) -> PathBuf {
     ))
 }
 
-/// Runs a strategy check: the Linux sandbox script or the elevated Windows
-/// script that temporarily stops the service.
-pub(crate) fn run_sandbox_blocking(
+/// Events streamed from a running strategy check.
+pub(crate) enum SandboxEvent {
+    /// Inputs are ready; each strategy will produce at most this many probes.
+    Started { probes_per_strategy: usize },
+    /// One result line produced by the check script.
+    Line(SandboxLine),
+    /// The whole run failed before per-strategy results were produced.
+    Failed(String),
+    /// No more events follow.
+    Finished,
+}
+
+/// Runs every requested preset and streams results as they arrive.
+///
+/// Both check scripts already produce one result record per line while they
+/// work; forwarding those records lets the UI finish each strategy card
+/// independently instead of waiting for the whole batch.
+pub(crate) fn run_sandbox_streaming(
     engine: Engine,
     strategies: Vec<Strategy>,
     targets: Vec<CheckTarget>,
-) -> Result<Vec<SandboxLine>, String> {
-    if engine.platform == Platform::Windows {
-        let script = engine.check_dir().join("run-strategy.ps1");
-        if !script.is_file() {
-            return Err(format!("check script not found: {}", script.display()));
-        }
+    events: async_channel::Sender<SandboxEvent>,
+) {
+    let probes_per_strategy = targets
+        .iter()
+        .filter(|target| {
+            target
+                .url
+                .as_ref()
+                .is_some_and(|url| !url.chars().any(|ch| ch == '\n' || ch == '\t'))
+        })
+        .count()
+        * CheckProtocol::ALL.len();
 
-        let dir = temp_work_dir("zapret-hub-check");
-        let inputs = match prepare_windows_check(&engine, &strategies, &targets, &dir) {
-            Ok(inputs) => inputs,
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(err);
-            }
-        };
-        let result = run_windows_check(&SystemCommands, &engine, &inputs.dir);
-        let _ = std::fs::remove_dir_all(&dir);
-        return result;
+    let result = if engine.platform == Platform::Windows {
+        run_windows_check_streaming(&engine, &strategies, &targets, probes_per_strategy, &events)
+    } else {
+        run_linux_check_streaming(&engine, &strategies, &targets, probes_per_strategy, &events)
+    };
+    if let Err(err) = result {
+        let _ = events.send_blocking(SandboxEvent::Failed(err));
     }
+    let _ = events.send_blocking(SandboxEvent::Finished);
+}
 
+fn run_linux_check_streaming(
+    engine: &Engine,
+    strategies: &[Strategy],
+    targets: &[CheckTarget],
+    probes_per_strategy: usize,
+    events: &async_channel::Sender<SandboxEvent>,
+) -> Result<(), String> {
     let script = engine.check_dir().join("run-strategy.sh");
     if !script.is_file() {
         return Err(format!("check script not found: {}", script.display()));
     }
 
     let dir = temp_work_dir("zapret-hub-check");
-
-    let inputs = match prepare_sandbox(&engine, &strategies, &targets, &dir) {
+    let inputs = match prepare_sandbox(engine, strategies, targets, &dir) {
         Ok(inputs) => inputs,
         Err(err) => {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(err);
         }
     };
+    let _ = events.send_blocking(SandboxEvent::Started {
+        probes_per_strategy,
+    });
 
-    let script_arg = script.to_string_lossy().into_owned();
+    let script = script.to_string_lossy().into_owned();
     let workdir = inputs.dir.to_string_lossy().into_owned();
     let binary = inputs.engine.binary.to_string_lossy().into_owned();
     let timeout = CHECK_TIMEOUT_SECS.to_string();
-    let base = vec![
+    let base = [
         "sh",
-        script_arg.as_str(),
+        script.as_str(),
         workdir.as_str(),
         binary.as_str(),
         timeout.as_str(),
     ];
-
-    let mut sudo_args = vec!["-n"];
-    sudo_args.extend(base.iter().copied());
-    let mut outcome = SystemCommands.run("sudo", &sudo_args);
-    if !outcome.success {
-        outcome = SystemCommands.run("pkexec", &base);
-    }
+    let result = stream_linux_privileged(&base, events);
     let _ = std::fs::remove_dir_all(&dir);
+    result
+}
 
-    if outcome.success {
-        Ok(parse_sandbox_output(&outcome.stdout))
-    } else {
-        Err(last_line(&outcome.stderr)
-            .or_else(|| last_line(&outcome.stdout))
-            .unwrap_or_else(|| "isolated check failed".to_string()))
+struct StreamOutcome {
+    success: bool,
+    saw_lines: bool,
+    stderr: String,
+}
+
+/// Tries passwordless sudo first, then falls back to pkexec when no result
+/// lines were produced (for example when sudo requires a password).
+fn stream_linux_privileged(
+    base: &[&str],
+    events: &async_channel::Sender<SandboxEvent>,
+) -> Result<(), String> {
+    let mut sudo_args = Vec::with_capacity(base.len() + 1);
+    sudo_args.push("-n");
+    sudo_args.extend_from_slice(base);
+
+    let first = match stream_process("sudo", &sudo_args, events) {
+        Ok(outcome) => outcome,
+        Err(_) => return stream_process("pkexec", base, events).and_then(check_stream),
+    };
+    if first.success || first.saw_lines {
+        return check_stream(first);
     }
+    stream_process("pkexec", base, events).and_then(check_stream)
+}
+
+fn check_stream(outcome: StreamOutcome) -> Result<(), String> {
+    if outcome.success || outcome.saw_lines {
+        Ok(())
+    } else {
+        let message =
+            last_line(&outcome.stderr).unwrap_or_else(|| "isolated check failed".to_string());
+        Err(explain_failure(&message))
+    }
+}
+
+/// Spawns a command and forwards parsed result lines from its stdout.
+fn stream_process(
+    program: &str,
+    args: &[&str],
+    events: &async_channel::Sender<SandboxEvent>,
+) -> Result<StreamOutcome, String> {
+    let mut saw_lines = false;
+    let outcome = stream_command(program, args, |line| {
+        if let Some(parsed) = parse_sandbox_line(line) {
+            saw_lines = true;
+            let _ = events.send_blocking(SandboxEvent::Line(parsed));
+        }
+    })?;
+    Ok(StreamOutcome {
+        success: outcome.success,
+        saw_lines,
+        stderr: outcome.stderr,
+    })
+}
+
+fn run_windows_check_streaming(
+    engine: &Engine,
+    strategies: &[Strategy],
+    targets: &[CheckTarget],
+    probes_per_strategy: usize,
+    events: &async_channel::Sender<SandboxEvent>,
+) -> Result<(), String> {
+    let script = engine.check_dir().join("run-strategy.ps1");
+    if !script.is_file() {
+        return Err(format!("check script not found: {}", script.display()));
+    }
+
+    let dir = temp_work_dir("zapret-hub-check");
+    let inputs = match prepare_windows_check(engine, strategies, targets, &dir) {
+        Ok(inputs) => inputs,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(err);
+        }
+    };
+    let _ = events.send_blocking(SandboxEvent::Started {
+        probes_per_strategy,
+    });
+
+    // The elevated script appends results.tsv while it works, so the check can
+    // run on a worker thread and its results can be polled concurrently.
+    let results = inputs.dir.join("results.tsv");
+    let worker_engine = engine.clone();
+    let worker_dir = inputs.dir.clone();
+    let worker =
+        std::thread::spawn(move || run_windows_check(&SystemCommands, &worker_engine, &worker_dir));
+
+    let mut offset = 0usize;
+    let mut saw_lines = false;
+    let mut saw_global = false;
+    loop {
+        for line in read_complete_result_lines(&results, &mut offset) {
+            emit_stream_line(&line, events, &mut saw_lines, &mut saw_global);
+        }
+        if worker.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    for line in read_complete_result_lines(&results, &mut offset) {
+        emit_stream_line(&line, events, &mut saw_lines, &mut saw_global);
+    }
+
+    let result = worker
+        .join()
+        .map_err(|_| "strategy check thread panicked".to_string())?;
+    let _ = std::fs::remove_dir_all(&dir);
+    match result {
+        Ok(lines) => {
+            if !saw_lines {
+                for line in lines {
+                    let _ = events.send_blocking(SandboxEvent::Line(line));
+                }
+            }
+            Ok(())
+        }
+        Err(_) if saw_global => Ok(()),
+        Err(err) if saw_lines => {
+            let _ = events.send_blocking(SandboxEvent::Failed(err));
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn emit_stream_line(
+    line: &str,
+    events: &async_channel::Sender<SandboxEvent>,
+    saw_lines: &mut bool,
+    saw_global: &mut bool,
+) {
+    if let Some(parsed) = parse_sandbox_line(line) {
+        *saw_lines = true;
+        if matches!(&parsed, SandboxLine::StrategyFailed { strategy_id, .. } if strategy_id == "*")
+        {
+            *saw_global = true;
+        }
+        let _ = events.send_blocking(SandboxEvent::Line(parsed));
+    }
+}
+
+/// Reads only newline-terminated lines appended to `path` since the last call.
+fn read_complete_result_lines(path: &Path, offset: &mut usize) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Some(rest) = text.get(*offset..) else {
+        *offset = text.len();
+        return Vec::new();
+    };
+
+    let mut lines = Vec::new();
+    let mut consumed = 0;
+    for part in rest.split_inclusive('\n') {
+        if !part.ends_with('\n') {
+            break;
+        }
+        lines.push(part.trim_end_matches(['\r', '\n']).to_string());
+        consumed += part.len();
+    }
+    *offset += consumed;
+    lines
 }
 
 pub(crate) fn last_line(text: &str) -> Option<String> {

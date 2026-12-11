@@ -317,8 +317,9 @@ active one:
    target check, then the namespace, rules and `nfqws2` are removed.
 
 **Check all** repeats this for every preset sequentially inside one sandbox run
-and can take a few minutes. The result on each card is the number of successful
-probes, for example `36/36 OK`.
+and can take a few minutes. Each card updates as soon as its preset finishes, so
+results appear independently without waiting for the whole batch. The result on
+each card is the number of successful probes, for example `36/36 OK`.
 
 Root is needed to create the namespace and the temporary nftables queue. The
 app tries passwordless `sudo -n` first and then `pkexec`; both are reported
@@ -384,7 +385,6 @@ stopping the service and runs from the notification-area tray.
 
 ## Roadmap
 
-- Stream per-preset progress during `Check all`.
 - Show recent `journalctl -u zapret2` lines.
 - Toggle individual profiles (Discord, QUIC, media ports).
 - Prebuilt Windows archives and binary signing.
