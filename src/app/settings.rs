@@ -26,14 +26,7 @@ impl ZapretHub {
     pub(crate) fn set_close_to_tray(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.close_to_tray = checked;
         self.close_to_tray_flag.store(checked, Ordering::Relaxed);
-        if let Some(path) = &self.settings_path {
-            let _ = write_settings(
-                path,
-                &AppSettings {
-                    close_to_tray: checked,
-                },
-            );
-        }
+        self.persist_settings();
         cx.notify();
     }
 
@@ -42,7 +35,7 @@ impl ZapretHub {
         match set_autostart_enabled(checked) {
             Ok(()) => {
                 self.autostart = checked;
-                self.autostart_notice = Some(Notice {
+                self.settings_notice = Some(Notice {
                     ok: true,
                     text: if checked {
                         "zapret-hub will start when you sign in".to_string()
@@ -52,13 +45,40 @@ impl ZapretHub {
                 });
             }
             Err(err) => {
-                self.autostart_notice = Some(Notice {
+                self.settings_notice = Some(Notice {
                     ok: false,
                     text: err,
                 });
             }
         }
         cx.notify();
+    }
+
+    /// Stores whether the Telegram proxy should start with the app.
+    pub(crate) fn set_tg_autostart(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.tg_autostart = checked;
+        self.persist_settings();
+        self.settings_notice = Some(Notice {
+            ok: true,
+            text: if checked {
+                "Telegram proxy will start with zapret-hub".to_string()
+            } else {
+                "Telegram proxy autostart disabled".to_string()
+            },
+        });
+        cx.notify();
+    }
+
+    fn persist_settings(&self) {
+        if let Some(path) = &self.settings_path {
+            let _ = write_settings(
+                path,
+                &AppSettings {
+                    close_to_tray: self.close_to_tray,
+                    tg_autostart: self.tg_autostart,
+                },
+            );
+        }
     }
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
@@ -155,17 +175,54 @@ impl ZapretHub {
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                 this.set_autostart(*checked, cx)
                             })),
-                    )
-                    .children(self.autostart_notice.iter().map(|notice| {
-                        Label::new(notice.text.clone())
-                            .text_xs()
-                            .text_color(if notice.ok {
-                                cx.theme().muted_foreground
-                            } else {
-                                cx.theme().danger
-                            })
-                    })),
+                    ),
             )
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(Label::new("Telegram").text_sm().font_medium())
+                    .child(
+                        Label::new("Start the bundled Telegram proxy together with zapret-hub")
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        Switch::new("tg-autostart")
+                            .checked(self.tg_autostart)
+                            .label("Start Telegram proxy on launch")
+                            .disabled(!self.autostart)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_tg_autostart(*checked, cx)
+                            })),
+                    )
+                    .child(
+                        Label::new(if self.autostart {
+                            "The proxy starts together with zapret-hub at login"
+                        } else {
+                            "Requires Start with the system: enable app autostart first"
+                        })
+                        .text_xs()
+                        .text_color(if self.autostart {
+                            cx.theme().muted_foreground
+                        } else {
+                            cx.theme().danger
+                        }),
+                    ),
+            )
+            .children(self.settings_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().danger
+                    })
+            }))
             .into_any_element()
     }
 }

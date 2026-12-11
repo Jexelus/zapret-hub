@@ -1,14 +1,16 @@
 # zapret-hub
 
 A small desktop app (Rust + [GPUI Kit](https://gpui-kit.com)) that manages
-[zapret2](https://github.com/bol-van/zapret2) on Linux and Windows (Windows
-support is in progress).
+[zapret2](https://github.com/bol-van/zapret2) on Linux and Windows.
 
 [![CI](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml)
 
 [Русская версия](README.md)
 
 ## Screenshots
+
+<details>
+<summary>Show screenshots</summary>
 
 ### Engine settings
 
@@ -29,6 +31,8 @@ support is in progress).
 ### Settings
 
 ![Settings](docs/screenshots/settings.png)
+
+</details>
 
 ## What it does
 
@@ -94,10 +98,11 @@ The proxy works with or without zapret2 running.
 The **Settings** tab offers `System`, `Light` and `Dark` themes. The app starts
 in **System** mode, following the desktop's light/dark appearance (including
 appearance changes reported while it is running). It also has **Close to tray**
-(keeps the app running in the system tray when the window is closed) and
-**Start with the system** switches; autostart is registered in
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and in
-`$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` on Linux.
+(keeps the app running in the system tray when the window is closed),
+**Start with the system** (autostart at sign-in: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+on Windows and `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` on Linux) and
+**Start Telegram proxy on launch** (starts the proxy together with the app; the
+switch is available only when **Start with the system** is enabled).
 
 ## Run
 
@@ -132,8 +137,9 @@ a while.
 
 ## Windows
 
-Windows support is in progress; there are no prebuilt Windows archives yet.
-These parts already work:
+Windows builds are published in [Releases](https://github.com/Jexelus/zapret-hub/releases)
+(`zapret-hub-<version>-windows-x86_64.zip` with `zapret-hub.exe` and `engines/`,
+plus a standalone `zapret-hub.exe`). These parts already work:
 
 - the vendored Flowseal build in `engines/zapret2-windows/`: `winws2.exe`,
   `cygwin1.dll`, WinDivert, lists, Lua and 24 presets with `--wf-*` filters;

@@ -91,7 +91,8 @@ pub(crate) struct ZapretHub {
     pub(crate) tg_notice: Option<Notice>,
     pub(crate) close_to_tray: bool,
     pub(crate) autostart: bool,
-    pub(crate) autostart_notice: Option<Notice>,
+    pub(crate) tg_autostart: bool,
+    pub(crate) settings_notice: Option<Notice>,
     pub(crate) settings_path: Option<PathBuf>,
     pub(crate) close_to_tray_flag: Arc<AtomicBool>,
     pub(crate) tray_available: Arc<AtomicBool>,
@@ -333,7 +334,8 @@ impl ZapretHub {
             }),
             close_to_tray: settings.close_to_tray,
             autostart,
-            autostart_notice: None,
+            tg_autostart: settings.tg_autostart,
+            settings_notice: None,
             settings_path,
             close_to_tray_flag,
             tray_available,
@@ -358,6 +360,14 @@ impl ZapretHub {
             }
         })
         .detach();
+
+        if view.tg_autostart && view.autostart {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |view, cx| view.start_tg_proxy(cx));
+            })
+            .detach();
+        }
+
         view.sync_tray();
         view
     }

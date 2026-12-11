@@ -1,47 +1,50 @@
-## zapret-hub 0.1.0
+## zapret-hub 0.2.0
 
-Первый релиз: управление zapret2, изолированные проверки стратегий, вкладка Hosts,
-встроенный Telegram MTProto-прокси, системный трей и автоматическая установка
-zapret2.
+Windows support is out of preview: releases now include a Windows build with
+`zapret-hub.exe`, the vendored `engines/` (winws2, WinDivert, lists, Lua and
+presets), a native notification-area icon and per-user autostart. Linux builds
+continue as before.
 
-### Установка
+### Downloads
 
-1. Скачайте `zapret-hub-0.1.0-linux-x86_64.tar.gz` и проверьте контрольную сумму:
+- `zapret-hub-0.2.0-windows-x86_64.zip` — recommended for Windows: unpack it
+  and run `zapret-hub.exe`. Keep the `engines/` directory next to the exe.
+- `zapret-hub.exe` — standalone executable (still needs an `engines/` directory
+  next to it).
+- `zapret-hub-0.2.0-linux-x86_64.tar.gz` — Linux build; unpack and run
+  `./zapret-hub`.
+- `.sha256` files are provided for every archive and executable.
+
+### Windows
+
+1. Unpack the zip and run `zapret-hub.exe`.
+2. The app asks for UAC when installing or controlling the `zapret` service.
+3. `engines/zapret2-windows/` must stay next to the executable; the active
+   strategy record is stored in `%LOCALAPPDATA%\zapret-hub\strategy.args`.
+4. **Settings → Start with the system** registers the app at sign-in.
+   **Start Telegram proxy on launch** is available only with app autostart
+   enabled and starts the bundled proxy together with the app.
+
+### Linux
+
+1. Verify and unpack the tarball:
 
    ```bash
-   sha256sum -c zapret-hub-0.1.0-linux-x86_64.tar.gz.sha256
-   ```
-
-2. Распакуйте архив:
-
-   ```bash
-   tar -xzf zapret-hub-0.1.0-linux-x86_64.tar.gz
-   cd zapret-hub-0.1.0-linux-x86_64
-   ```
-
-3. Запустите приложение:
-
-   ```bash
+   sha256sum -c zapret-hub-0.2.0-linux-x86_64.tar.gz.sha256
+   tar -xzf zapret-hub-0.2.0-linux-x86_64.tar.gz
+   cd zapret-hub-0.2.0-linux-x86_64
    ./zapret-hub
    ```
 
-Каталог `engines/` должен лежать рядом с бинарником — в архиве он уже на месте.
+2. `engines/` is already next to the binary in the archive.
+3. **Settings → Start with the system** writes an XDG autostart entry;
+   the Telegram proxy toggle is available only with app autostart enabled.
 
-### Требования
+### Requirements
 
-- Linux x86_64 с systemd (glibc 2.35 или новее, как в Ubuntu 22.04);
-- Wayland или X11;
-- `nftables` или `iptables` для zapret2;
-- права root для установки/управления сервисом: приложение использует
-  `sudo -n`, при недоступности — `pkexec`.
-
-Если zapret2 ещё не установлен, вкладка **Engine settings** покажет карточку
-**Install zapret2**. Приложение скопирует встроенный runtime в `/opt/zapret2`,
-создаст конфиг и запустит `zapret2.service`.
-
-### Стратегии
-
-Набор стратегий по умолчанию загружается из
-[Jexelus/zapret-hub-strategies](https://github.com/Jexelus/zapret-hub-strategies).
-Во вкладке **Strategies** поле URL уже заполнено; кнопка **Load** обновляет
-набор.
+- Linux: x86_64, systemd (glibc 2.35+), Wayland or X11, nftables or iptables,
+  root access via `sudo -n` or `pkexec`.
+- Windows: 10/11 x86_64; administrator rights through UAC for service and
+  strategy operations.
+- The Telegram proxy needs Python 3; use **Install dependencies** on the
+  Telegram tab once.

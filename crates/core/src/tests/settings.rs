@@ -6,18 +6,32 @@ use std::os::unix::net::UnixListener;
 #[test]
 fn settings_roundtrip_and_defaults() {
     assert!(AppSettings::default().close_to_tray);
+    assert!(!AppSettings::default().tg_autostart);
     assert!(!AppSettings::parse("close_to_tray = false\n").close_to_tray);
     assert!(AppSettings::parse("# comment\nclose_to_tray = true\n").close_to_tray);
     assert!(AppSettings::parse("garbage").close_to_tray);
+    assert!(
+        AppSettings::parse("tg_autostart = true\n").tg_autostart,
+        "the Telegram autostart flag must be parsed"
+    );
+    assert!(
+        !AppSettings::parse("tg_autostart = false\n").tg_autostart,
+        "the Telegram autostart flag must default to off"
+    );
 
     let path =
         std::env::temp_dir().join(format!("zapret-hub-settings-test-{}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let settings = AppSettings {
         close_to_tray: false,
+        tg_autostart: true,
     };
     write_settings(&path, &settings).unwrap();
     assert_eq!(read_settings(&path), settings);
+    assert_eq!(
+        settings.render(),
+        "close_to_tray = false\ntg_autostart = true\n"
+    );
     assert_eq!(
         read_settings(&path.with_extension("missing")),
         AppSettings::default()

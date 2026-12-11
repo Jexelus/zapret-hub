@@ -5,12 +5,17 @@ use crate::prelude::*;
 pub struct AppSettings {
     /// Minimize the window to the system tray instead of quitting on close.
     pub close_to_tray: bool,
+    /// Start the bundled Telegram proxy together with the app.
+    ///
+    /// Effective only when the app itself is registered to start at login.
+    pub tg_autostart: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             close_to_tray: true,
+            tg_autostart: false,
         }
     }
 }
@@ -27,8 +32,11 @@ impl AppSettings {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            if key.trim() == "close_to_tray" {
-                settings.close_to_tray = matches!(value.trim(), "1" | "true" | "yes" | "on");
+            let enabled = matches!(value.trim(), "1" | "true" | "yes" | "on");
+            match key.trim() {
+                "close_to_tray" => settings.close_to_tray = enabled,
+                "tg_autostart" => settings.tg_autostart = enabled,
+                _ => {}
             }
         }
         settings
@@ -36,7 +44,10 @@ impl AppSettings {
 
     /// Serializes the settings file.
     pub fn render(&self) -> String {
-        format!("close_to_tray = {}\n", self.close_to_tray)
+        format!(
+            "close_to_tray = {}\ntg_autostart = {}\n",
+            self.close_to_tray, self.tg_autostart
+        )
     }
 }
 

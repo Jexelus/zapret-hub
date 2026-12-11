@@ -1,14 +1,16 @@
 # zapret-hub
 
 Небольшое десктопное приложение (Rust + [GPUI Kit](https://gpui-kit.com)) для
-управления [zapret2](https://github.com/bol-van/zapret2) на Linux и Windows
-(Windows-поддержка в разработке).
+управления [zapret2](https://github.com/bol-van/zapret2) на Linux и Windows.
 
 [![CI](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/Jexelus/zapret-hub/actions/workflows/ci.yml)
 
 [English version](README.en.md)
 
 ## Скриншоты
+
+<details>
+<summary>Показать скриншоты</summary>
 
 ### Engine settings
 
@@ -29,6 +31,8 @@
 ### Settings
 
 ![Settings](docs/screenshots/settings.png)
+
+</details>
 
 ## Что умеет
 
@@ -98,9 +102,11 @@
 Вкладка **Settings** предлагает темы `System`, `Light` и `Dark`. Приложение
 стартует в режиме **System** и следует светлой/тёмной теме рабочего стола (в том
 числе изменениям, приходящим во время работы). Там же переключатели **Close to
-tray** (закрытие окна оставляет приложение работать в системном трее) и **Start
-with the system** (автозапуск при входе в систему: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-на Windows и XDG-файл `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` на Linux).
+tray** (закрытие окна оставляет приложение работать в системном трее),
+**Start with the system** (автозапуск при входе в систему: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+на Windows и XDG-файл `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` на Linux) и
+**Start Telegram proxy on launch** — прокси запускается вместе с приложением;
+переключатель доступен только при включённом **Start with the system**.
 
 ## Запуск
 
@@ -134,8 +140,9 @@ cargo run
 
 ## Windows
 
-Windows-поддержка находится в разработке; готовых Windows-сборок пока нет.
-Уже работают:
+Windows-сборки публикуются в [Releases](https://github.com/Jexelus/zapret-hub/releases)
+(`zapret-hub-<версия>-windows-x86_64.zip` с `zapret-hub.exe` и `engines/` внутри,
+а также отдельный `zapret-hub.exe`). Уже работают:
 
 - вендоренная сборка Flowseal в `engines/zapret2-windows/`: `winws2.exe`,
   `cygwin1.dll`, WinDivert, списки, Lua и 24 пресета с `--wf-*` фильтрами;

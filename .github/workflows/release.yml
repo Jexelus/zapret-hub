@@ -15,10 +15,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: Build and publish
+  linux:
+    name: Linux build
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: System dependencies
@@ -35,7 +35,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release
+          key: release-linux
       - name: Check tag matches Cargo version
         run: |
           version=$(cargo pkgid -p zapret-hub | sed 's/.*#//')
@@ -49,14 +49,74 @@ jobs:
         run: cargo build --release --locked
       - name: Package
         run: sh ./engines/scripts/package-release.sh "${GITHUB_REF_NAME#v}" dist
-      - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - name: Check tag matches Cargo version
+        shell: pwsh
+        run: |
+          $version = (cargo pkgid -p zapret-hub).Split('#')[-1]
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            Write-Error "tag $env:GITHUB_REF_NAME does not match Cargo version $version"
+            exit 1
+          }
+      - name: Tests
+        run: cargo test -p zapret-hub-core --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $name = "zapret-hub-$version-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $files = @(
+            'target/release/zapret-hub.exe',
+            'engines',
+            'README.md',
+            'README.en.md'
+          )
+          if (Test-Path 'LICENSE') { $files += 'LICENSE' }
+          Compress-Archive -Path $files -DestinationPath "dist/$name.zip" -Force
+          Copy-Item 'target/release/zapret-hub.exe' 'dist/zapret-hub.exe' -Force
+
+          $zipHash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  $name.zip" | Out-File "dist/$name.zip.sha256" -Encoding ascii
+          $exeHash = (Get-FileHash 'dist/zapret-hub.exe' -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  zapret-hub.exe" | Out-File 'dist/zapret-hub.exe.sha256' -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/*
+
+  publish:
+    name: Publish release
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v2
         with:
           name: zapret-hub ${{ github.ref_name }}
           body_path: .github/release-notes.md
           files: |
-            dist/*.tar.gz
-            dist/*.sha256
+            dist/*
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
