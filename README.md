@@ -128,7 +128,10 @@ tray** (закрытие окна оставляет приложение раб
 **Start with the system** (автозапуск при входе в систему: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 на Windows и XDG-файл `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` на Linux) и
 **Start Telegram proxy on launch** — прокси запускается вместе с приложением;
-переключатель доступен только при включённом **Start with the system**.
+переключатель доступен только при включённом **Start with the system**. В блоке
+**Paths** кнопки **Open** открывают папку движка и папку его стратегий: до
+установки службы — загруженный bundle, после **Install service** — постоянный
+каталог (`C:\ProgramData\zapret` или `/opt/zapret2`).
 
 ## Запуск
 

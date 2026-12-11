@@ -483,6 +483,33 @@ fn windows_install_skips_the_copy_for_an_installed_layout() {
 }
 
 #[test]
+fn engine_folders_follow_the_installed_layout() {
+    let root = temp_dir("folders");
+    let bundle = windows_bundle(&root);
+
+    assert_eq!(engine_folder(&bundle, false), bundle.root);
+    assert_eq!(
+        strategy_folder(&bundle, false),
+        bundle.root.join("strategies")
+    );
+    assert_eq!(engine_folder(&bundle, true), windows_install_root());
+    assert_eq!(
+        strategy_folder(&bundle, true),
+        windows_install_root().join("strategies")
+    );
+
+    let linux = custom_engine();
+    assert_eq!(engine_folder(&linux, false), linux.root);
+    assert_eq!(engine_folder(&linux, true), PathBuf::from("/opt/zapret2"));
+    assert_eq!(
+        strategy_folder(&linux, true),
+        PathBuf::from("/opt/zapret2/strategies")
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn windows_installed_engine_keeps_the_per_user_strategy_record() {
     let root = Path::new(r"C:\ProgramData\zapret");
     let config = Path::new(r"C:\Users\user\AppData\Local\zapret-hub\strategy.args");

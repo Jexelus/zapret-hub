@@ -65,6 +65,26 @@ pub fn system_install_state(engine: &Engine) -> SystemInstall {
     }
 }
 
+/// Folder shown in Settings for the loaded engine layout.
+///
+/// After a service installation this is the persistent install root; before
+/// that it is the loaded bundle (next to the executable or in the temporary
+/// download directory).
+pub fn engine_folder(engine: &Engine, installed: bool) -> PathBuf {
+    if !installed {
+        return engine.root.clone();
+    }
+    match engine.platform {
+        Platform::Windows => windows_install_root(),
+        Platform::Linux => Engine::system_zapret2().root,
+    }
+}
+
+/// Strategies directory next to [`engine_folder`].
+pub fn strategy_folder(engine: &Engine, installed: bool) -> PathBuf {
+    engine_folder(engine, installed).join("strategies")
+}
+
 /// Persistent root used by the Windows `zapret` service.
 pub fn windows_install_root() -> PathBuf {
     std::env::var_os("ProgramData")

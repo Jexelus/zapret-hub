@@ -80,8 +80,80 @@ impl ZapretHub {
             );
         }
     }
-    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+
+    /// Opens a directory in the platform file manager.
+    pub(crate) fn open_folder(
+        &mut self,
+        path: PathBuf,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let name = label.to_lowercase();
+        if !path.is_dir() {
+            self.settings_notice = Some(Notice {
+                ok: false,
+                text: format!("The {name} folder is not available: {}", path.display()),
+            });
+            cx.notify();
+            return;
+        }
+
+        let (program, args) = self.engine.platform.open_path_command(&path);
+        match quiet_command(program).args(args).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                self.settings_notice = Some(Notice {
+                    ok: true,
+                    text: format!("Opened the {name} folder"),
+                });
+            }
+            Err(err) => {
+                self.settings_notice = Some(Notice {
+                    ok: false,
+                    text: format!("Cannot open the {name} folder: {err}"),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// A path field with a button that opens the folder.
+    fn folder_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let display = path.display().to_string();
+        let available = path.is_dir();
         div()
+            .h_flex()
+            .w_full()
+            .items_end()
+            .gap_3()
+            .child(self.field(label, &display, cx).flex_1().min_w_0())
+            .child(
+                Button::new(id)
+                    .label("Open")
+                    .small()
+                    .secondary()
+                    .disabled(!available)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_folder(path.clone(), label, cx)
+                        }),
+                    ),
+            )
+    }
+
+    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let installed = self.install_state.is_complete();
+        let engine_dir = engine_folder(&self.engine, installed);
+        let strategy_dir = strategy_folder(&self.engine, installed);
+        let card = div()
             .v_flex()
             .w_full()
             .max_w(px(560.))
@@ -185,6 +257,28 @@ impl ZapretHub {
                     .pt_3()
                     .border_t_1()
                     .border_color(cx.theme().border)
+                    .child(Label::new("Paths").text_sm().font_medium())
+                    .child(
+                        Label::new("Open the folders used by the engine and its strategies")
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(self.folder_row("open-engine-folder", "Engine", engine_dir, cx))
+                    .child(self.folder_row(
+                        "open-strategies-folder",
+                        "Strategies",
+                        strategy_dir,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
                     .child(Label::new("Telegram").text_sm().font_medium())
                     .child(
                         Label::new("Start the bundled Telegram proxy together with zapret-hub")
@@ -222,7 +316,14 @@ impl ZapretHub {
                     } else {
                         cx.theme().danger
                     })
-            }))
+            }));
+        div()
+            .id("settings-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(card)
+            .overflow_y_scrollbar()
             .into_any_element()
     }
 }

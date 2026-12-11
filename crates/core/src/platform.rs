@@ -6,6 +6,8 @@
 //! command shapes used for probing and control, so both paths stay testable on
 //! either build host.
 
+use crate::prelude::*;
+
 /// Desktop platform the app is running on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -68,6 +70,27 @@ impl Platform {
                     "-NonInteractive".to_string(),
                     "-Command".to_string(),
                     format!("Start-Process '{}'", url.replace('\'', "''")),
+                ],
+            ),
+        }
+    }
+
+    /// Command that opens a directory in the platform file manager.
+    ///
+    /// Windows uses `Invoke-Item`, which delegates to the shell association
+    /// and handles paths with spaces or quotes better than `explorer.exe`'s
+    /// command-line parser.
+    pub fn open_path_command(self, path: &Path) -> (String, Vec<String>) {
+        let path = path.to_string_lossy();
+        match self {
+            Self::Linux => ("xdg-open".to_string(), vec![path.into_owned()]),
+            Self::Windows => (
+                "powershell.exe".to_string(),
+                vec![
+                    "-NoProfile".to_string(),
+                    "-NonInteractive".to_string(),
+                    "-Command".to_string(),
+                    format!("Invoke-Item '{}'", path.replace('\'', "''")),
                 ],
             ),
         }

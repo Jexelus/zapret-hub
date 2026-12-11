@@ -1,19 +1,27 @@
-## zapret-hub 0.4.0
+## zapret-hub 0.4.1
 
-zapret-hub now works as a single executable. The DPI engine, strategies and the
-Telegram proxy are downloaded from GitHub on demand with a button and unpacked
-into the system temporary directory, so no folders have to sit next to the exe.
+Settings now has a **Paths** section with **Open** buttons for the engine folder
+and its strategies folder. Before the service is installed they point at the
+downloaded bundle; after **Install service** they switch to the persistent
+installation (`C:\ProgramData\zapret` or `/opt/zapret2`). The Settings page is
+scrollable, so the Telegram options and notices stay reachable on smaller
+windows.
+
+zapret-hub still works as a single executable. The DPI engine, strategies and
+the Telegram proxy are downloaded from GitHub on demand with a button and
+unpacked into the system temporary directory, so no folders have to sit next to
+the exe.
 
 ### Downloads
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.0-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.1-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.0-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.1-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-0.4.0-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.0-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.1-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.1-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 
@@ -27,6 +35,8 @@ into the system temporary directory, so no folders have to sit next to the exe.
 3. Press **Install service**. On Windows the engine is copied to
    `C:\ProgramData\zapret`; on Linux to `/opt/zapret2`. The service keeps
    working even if the temporary folder is cleaned later.
+4. **Settings → Paths** opens the engine or strategies folder in the file
+   manager.
 
 ### Notes
 

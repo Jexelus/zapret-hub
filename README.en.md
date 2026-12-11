@@ -127,7 +127,11 @@ appearance changes reported while it is running). It also has **Close to tray**
 **Start with the system** (autostart at sign-in: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 on Windows and `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` on Linux) and
 **Start Telegram proxy on launch** (starts the proxy together with the app; the
-switch is available only when **Start with the system** is enabled).
+switch is available only when **Start with the system** is enabled). The
+**Paths** section has **Open** buttons for the engine folder and its strategies
+folder: before installation they point at the downloaded bundle, after
+**Install service** at the persistent installation (`C:\ProgramData\zapret` or
+`/opt/zapret2`).
 
 ## Run
 

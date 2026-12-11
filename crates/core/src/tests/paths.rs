@@ -103,6 +103,31 @@ fn platform_parses_manifest_values() {
 }
 
 #[test]
+fn open_path_uses_the_platform_file_manager() {
+    assert_eq!(
+        Platform::Linux.open_path_command(Path::new("/opt/zapret2/strategies")),
+        (
+            "xdg-open".to_string(),
+            vec!["/opt/zapret2/strategies".to_string()]
+        )
+    );
+    assert_eq!(
+        Platform::Windows.open_path_command(Path::new(r"C:\ProgramData\zapret")),
+        (
+            "powershell.exe".to_string(),
+            vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-Command".to_string(),
+                "Invoke-Item 'C:\\ProgramData\\zapret'".to_string()
+            ]
+        )
+    );
+    let quoted = Platform::Windows.open_path_command(Path::new(r"C:\it's here"));
+    assert_eq!(quoted.1[3], "Invoke-Item 'C:\\it''s here'");
+}
+
+#[test]
 fn open_url_uses_the_platform_opener() {
     assert_eq!(
         Platform::Linux.open_url_command("tg://proxy?server=127.0.0.1"),
