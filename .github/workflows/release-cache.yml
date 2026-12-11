@@ -1,0 +1,129 @@
+name: Release cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - engines/tg-ws-proxy/**
+      - .github/workflows/release.yml
+      - .github/workflows/release-cache.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Release builds run on tags, and GitHub does not share caches between
+  # different tags. Building the same release profile on main keeps the
+  # dependency caches in the default-branch scope, where tag runs can
+  # restore them. Job ids and cache keys must match release.yml.
+  linux:
+    name: Linux release cache
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cache Telegram proxy binary
+        id: proxy-cache
+        uses: actions/cache@v4
+        with:
+          path: engines/tg-ws-proxy/tg-ws-proxy
+          key: tg-ws-proxy-linux-${{ hashFiles('engines/tg-ws-proxy/proxy/**', 'engines/tg-ws-proxy/requirements.txt', 'engines/tg-ws-proxy/tg_ws_proxy_entry.py') }}
+      - name: Build Telegram proxy binary
+        if: steps.proxy-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r engines/tg-ws-proxy/requirements.txt nuitka zstandard
+          cd engines/tg-ws-proxy
+          python -m nuitka --onefile --assume-yes-for-downloads \
+            --include-package=proxy \
+            --include-package-data=certifi \
+            --output-dir=build-nuitka \
+            --output-filename=tg-ws-proxy \
+            tg_ws_proxy_entry.py
+          if [ -f build-nuitka/tg-ws-proxy.bin ] && [ ! -f build-nuitka/tg-ws-proxy ]; then
+            cp build-nuitka/tg-ws-proxy.bin tg-ws-proxy
+          else
+            cp build-nuitka/tg-ws-proxy tg-ws-proxy
+          fi
+          rm -rf build-nuitka
+      - name: Verify Telegram proxy binary
+        run: |
+          chmod +x engines/tg-ws-proxy/tg-ws-proxy
+          engines/tg-ws-proxy/tg-ws-proxy --help > /dev/null
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+      - name: Build
+        run: cargo build --release --locked
+
+  windows:
+    name: Windows release cache
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cache Telegram proxy binary
+        id: proxy-cache
+        uses: actions/cache@v4
+        with:
+          path: engines/tg-ws-proxy/tg-ws-proxy.exe
+          key: tg-ws-proxy-windows-${{ hashFiles('engines/tg-ws-proxy/proxy/**', 'engines/tg-ws-proxy/requirements.txt', 'engines/tg-ws-proxy/tg_ws_proxy_entry.py') }}
+      - name: Build Telegram proxy binary
+        if: steps.proxy-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r engines/tg-ws-proxy/requirements.txt nuitka zstandard
+          Push-Location engines/tg-ws-proxy
+          python -m nuitka --onefile --assume-yes-for-downloads --msvc=latest `
+            --include-package=proxy `
+            --include-package-data=certifi `
+            --output-dir=build-nuitka `
+            --output-filename=tg-ws-proxy `
+            tg_ws_proxy_entry.py
+          if ($LASTEXITCODE -ne 0) { throw "Nuitka failed with exit code $LASTEXITCODE" }
+          if (!(Test-Path 'build-nuitka/tg-ws-proxy.exe')) {
+            throw 'Nuitka did not produce build-nuitka/tg-ws-proxy.exe'
+          }
+          Copy-Item 'build-nuitka/tg-ws-proxy.exe' 'tg-ws-proxy.exe'
+          Remove-Item -Recurse -Force 'build-nuitka'
+          Pop-Location
+      - name: Verify Telegram proxy binary
+        shell: pwsh
+        run: |
+          ./engines/tg-ws-proxy/tg-ws-proxy.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "tg-ws-proxy.exe --help failed" }
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - name: Build
+        run: cargo build --release --locked

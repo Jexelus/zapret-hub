@@ -35,7 +35,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Restore Telegram proxy binary
+        id: proxy-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: engines/tg-ws-proxy/tg-ws-proxy
+          key: tg-ws-proxy-linux-${{ hashFiles('engines/tg-ws-proxy/proxy/**', 'engines/tg-ws-proxy/requirements.txt', 'engines/tg-ws-proxy/tg_ws_proxy_entry.py') }}
       - name: Build Telegram proxy binary
+        if: steps.proxy-cache.outputs.cache-hit != 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r engines/tg-ws-proxy/requirements.txt nuitka zstandard
@@ -52,12 +59,15 @@ jobs:
             cp build-nuitka/tg-ws-proxy tg-ws-proxy
           fi
           rm -rf build-nuitka
-          chmod +x tg-ws-proxy
-          ./tg-ws-proxy --help > /dev/null
+      - name: Verify Telegram proxy binary
+        run: |
+          chmod +x engines/tg-ws-proxy/tg-ws-proxy
+          engines/tg-ws-proxy/tg-ws-proxy --help > /dev/null
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check tag matches Cargo version
         run: |
           version=$(cargo pkgid -p zapret-hub | sed 's/.*#//')
@@ -90,7 +100,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Restore Telegram proxy binary
+        id: proxy-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: engines/tg-ws-proxy/tg-ws-proxy.exe
+          key: tg-ws-proxy-windows-${{ hashFiles('engines/tg-ws-proxy/proxy/**', 'engines/tg-ws-proxy/requirements.txt', 'engines/tg-ws-proxy/tg_ws_proxy_entry.py') }}
       - name: Build Telegram proxy binary
+        if: steps.proxy-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
@@ -108,13 +125,17 @@ jobs:
           }
           Copy-Item 'build-nuitka/tg-ws-proxy.exe' 'tg-ws-proxy.exe'
           Remove-Item -Recurse -Force 'build-nuitka'
-          ./tg-ws-proxy.exe --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "tg-ws-proxy.exe --help failed" }
           Pop-Location
+      - name: Verify Telegram proxy binary
+        shell: pwsh
+        run: |
+          ./engines/tg-ws-proxy/tg-ws-proxy.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "tg-ws-proxy.exe --help failed" }
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check tag matches Cargo version
         shell: pwsh
         run: |
