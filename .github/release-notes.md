@@ -1,6 +1,13 @@
-## zapret-hub 0.4.3
+## zapret-hub 0.4.4
 
-Strategy checks now stream results: after **Check all**, every preset card updates
+Engine downloads now work on Windows machines where Schannel cannot reach the
+certificate revocation server. The first request keeps the normal TLS revocation
+check; if Windows reports `CRYPT_E_REVOCATION_OFFLINE` (`0x80092013`), the
+download is retried with curl's `--ssl-no-revoke` workaround. This fixes the
+**Engine files are not downloaded** card failing with `curl (35) schannel: ...
+CRYPT_E_REVOCATION_OFFLINE`.
+
+Strategy checks stream results: after **Check all**, every preset card updates
 as soon as that preset finishes instead of waiting for the whole batch. On Linux
 the sandbox script's stdout is read line by line; on Windows the elevated check's
 `results.tsv` is polled while it runs. The progress notice shows how many presets
@@ -23,12 +30,12 @@ the exe.
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.3-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.4-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.3-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.4-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-0.4.3-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.3-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.4-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.4-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 

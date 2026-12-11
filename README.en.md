@@ -119,6 +119,9 @@ temporary directory does not break the service. If the temporary files are
 removed, the download button appears again and the installed service keeps
 running. A custom mirror can be selected with the
 `ZAPRET_HUB_ENGINE_BUNDLE_URL` environment variable (the complete archive URL).
+If Windows cannot check the TLS certificate revocation during the download
+(`CRYPT_E_REVOCATION_OFFLINE`), the app retries it with revocation checking
+disabled.
 
 The **Settings** tab is split into **Appearance**, **Window**, **Startup** and
 **Paths** categories. **Appearance** offers `System`, `Light` and `Dark` themes;

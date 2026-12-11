@@ -85,6 +85,11 @@ pub fn download_engine_bundle_from<R: CommandRunner>(
 }
 
 /// Downloads `url` into `archive` with `curl`.
+///
+/// Windows Schannel rejects the whole transfer when it cannot reach the
+/// certificate revocation server (`CRYPT_E_REVOCATION_OFFLINE`). The first
+/// attempt keeps the revocation check; only when Schannel reports that the
+/// server is unreachable the download is retried with `--ssl-no-revoke`.
 pub fn download_file<R: CommandRunner>(
     runner: &R,
     url: &str,
@@ -97,26 +102,46 @@ pub fn download_file<R: CommandRunner>(
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
     let archive = archive.to_string_lossy().into_owned();
-    let outcome = runner.run(
-        "curl",
-        &[
-            "-L",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "-o",
-            archive.as_str(),
-            url,
-        ],
-    );
+    let outcome = runner.run("curl", &curl_download_args(&archive, url, false));
     if outcome.success {
-        Ok(())
-    } else {
-        Err(format!(
-            "download failed: {}",
-            explain_failure(&outcome.stderr)
-        ))
+        return Ok(());
     }
+    if is_revocation_offline(&outcome.stderr) {
+        let retry = runner.run("curl", &curl_download_args(&archive, url, true));
+        if retry.success {
+            return Ok(());
+        }
+        return Err(format!(
+            "download failed: {}",
+            explain_failure(&retry.stderr)
+        ));
+    }
+    Err(format!(
+        "download failed: {}",
+        explain_failure(&outcome.stderr)
+    ))
+}
+
+fn curl_download_args<'a>(archive: &'a str, url: &'a str, no_revoke: bool) -> Vec<&'a str> {
+    let mut args = vec![
+        "-L",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "-o",
+        archive,
+        url,
+    ];
+    if no_revoke {
+        args.insert(1, "--ssl-no-revoke");
+    }
+    args
+}
+
+/// Whether Schannel failed because it could not reach the revocation server.
+fn is_revocation_offline(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("crypt_e_revocation_offline") || lower.contains("0x80092013")
 }
 
 /// Extracts a zip or tar archive with the platform `tar`.

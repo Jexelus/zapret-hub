@@ -1,6 +1,8 @@
 use super::common::*;
 use super::*;
 
+use std::cell::Cell;
+
 fn temp_dir(name: &str) -> PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -35,6 +37,7 @@ struct BundleRunner {
     calls: RefCell<Vec<(String, Vec<String>)>>,
     fail_download: bool,
     fail_extract: bool,
+    revocation_failures: Cell<usize>,
 }
 
 impl BundleRunner {
@@ -43,6 +46,7 @@ impl BundleRunner {
             calls: RefCell::new(Vec::new()),
             fail_download: false,
             fail_extract: false,
+            revocation_failures: Cell::new(0),
         }
     }
 }
@@ -69,6 +73,15 @@ impl CommandRunner for BundleRunner {
                     return CommandOutcome {
                         success: false,
                         stderr: "network unreachable".to_string(),
+                        ..Default::default()
+                    };
+                }
+                if self.revocation_failures.get() > 0 {
+                    self.revocation_failures
+                        .set(self.revocation_failures.get() - 1);
+                    return CommandOutcome {
+                        success: false,
+                        stderr: "curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_REVOCATION_OFFLINE (0x80092013)".to_string(),
                         ..Default::default()
                     };
                 }
@@ -175,6 +188,44 @@ fn download_engine_bundle_reports_network_and_archive_failures() {
     let error = download_file(&extract, "  ", &root.join("a.zip")).unwrap_err();
     assert!(error.contains("URL is empty"));
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn download_file_retries_when_revocation_is_offline() {
+    let root = temp_dir("revocation");
+    let runner = BundleRunner::new();
+    runner.revocation_failures.set(1);
+
+    download_file(
+        &runner,
+        "https://example.test/bundle.zip",
+        &root.join("bundle.zip"),
+    )
+    .unwrap();
+
+    let calls = runner.calls.borrow();
+    assert_eq!(calls.len(), 2, "one failed attempt and one retry");
+    assert!(!calls[0].1.iter().any(|arg| arg == "--ssl-no-revoke"));
+    assert!(calls[1].1.iter().any(|arg| arg == "--ssl-no-revoke"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn download_file_reports_revocation_failure_when_the_retry_also_fails() {
+    let root = temp_dir("revocation-failure");
+    let runner = BundleRunner::new();
+    runner.revocation_failures.set(2);
+
+    let error = download_file(
+        &runner,
+        "https://example.test/bundle.zip",
+        &root.join("bundle.zip"),
+    )
+    .unwrap_err();
+    assert!(error.contains("download failed"));
+    assert!(error.contains("CRYPT_E_REVOCATION_OFFLINE"));
+    assert_eq!(runner.calls.borrow().len(), 2);
     let _ = std::fs::remove_dir_all(&root);
 }
 
