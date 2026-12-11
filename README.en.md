@@ -120,18 +120,18 @@ removed, the download button appears again and the installed service keeps
 running. A custom mirror can be selected with the
 `ZAPRET_HUB_ENGINE_BUNDLE_URL` environment variable (the complete archive URL).
 
-The **Settings** tab offers `System`, `Light` and `Dark` themes. The app starts
-in **System** mode, following the desktop's light/dark appearance (including
-appearance changes reported while it is running). It also has **Close to tray**
-(keeps the app running in the system tray when the window is closed),
-**Start with the system** (autostart at sign-in: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-on Windows and `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` on Linux) and
-**Start Telegram proxy on launch** (starts the proxy together with the app; the
-switch is available only when **Start with the system** is enabled). The
-**Paths** section has **Open** buttons for the engine folder and its strategies
-folder: before installation they point at the downloaded bundle, after
-**Install service** at the persistent installation (`C:\ProgramData\zapret` or
-`/opt/zapret2`).
+The **Settings** tab is split into **Appearance**, **Window**, **Startup** and
+**Paths** categories. **Appearance** offers `System`, `Light` and `Dark` themes;
+the app starts in **System** mode and follows the desktop's light/dark appearance.
+**Window** contains **Close to tray** (keeps the app running in the system tray
+when the window is closed). **Startup** groups autostart: **Start with the
+system** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and
+`$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` on Linux) and **Start Telegram
+proxy on launch** (starts the proxy together with the app; available only when
+app autostart is enabled). **Paths** has **Open** buttons for the engine folder
+and its strategies folder: before installation they point at the downloaded
+bundle, after **Install service** at the persistent installation
+(`C:\ProgramData\zapret` or `/opt/zapret2`).
 
 ## Run
 

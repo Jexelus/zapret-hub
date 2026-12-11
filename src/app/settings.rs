@@ -150,25 +150,81 @@ impl ZapretHub {
     }
 
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let installed = self.install_state.is_complete();
-        let engine_dir = engine_folder(&self.engine, installed);
-        let strategy_dir = strategy_folder(&self.engine, installed);
+        let muted = cx.theme().muted_foreground;
+        let category = self.settings_category;
         let card = div()
             .v_flex()
             .w_full()
-            .max_w(px(560.))
             .gap_4()
             .p_5()
             .rounded_xl()
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().muted)
-            .child(Label::new("Theme").text_sm().font_medium())
             .child(
-                Label::new("Choose how zapret-hub looks")
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .child(Label::new(category.label()).text_lg().font_medium())
+                    .child(
+                        Label::new(category.description())
+                            .text_sm()
+                            .text_color(muted),
+                    ),
             )
+            .child(match category {
+                SettingsCategory::Appearance => self.render_setting_appearance(cx),
+                SettingsCategory::Window => self.render_setting_window(cx),
+                SettingsCategory::Startup => self.render_setting_startup(cx),
+                SettingsCategory::Paths => self.render_setting_paths(cx),
+            })
+            .children(self.settings_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }));
+
+        div()
+            .id("settings-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                div()
+                    .v_flex()
+                    .w_full()
+                    .max_w(px(560.))
+                    .gap_4()
+                    .child(
+                        ButtonGroup::new("settings-categories")
+                            .outline()
+                            .children(SettingsCategory::ALL.into_iter().map(|category| {
+                                Button::new(category.id())
+                                    .label(category.label())
+                                    .selected(self.settings_category == category)
+                            }))
+                            .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                                if let Some(category) = clicks
+                                    .first()
+                                    .and_then(|index| SettingsCategory::ALL.get(*index))
+                                {
+                                    this.settings_category = *category;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(card),
+            )
+            .overflow_y_scrollbar()
+            .into_any_element()
+    }
+
+    fn render_setting_appearance(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        div()
+            .v_flex()
+            .w_full()
+            .gap_2()
             .child(
                 ButtonGroup::new("theme")
                     .outline()
@@ -189,56 +245,56 @@ impl ZapretHub {
             .child(
                 Label::new("System follows the desktop light or dark mode")
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground),
+                    .text_color(muted),
+            )
+    }
+
+    fn render_setting_window(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        div()
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                Label::new("Closing the window keeps zapret-hub running in the system tray")
+                    .text_sm()
+                    .text_color(muted),
             )
             .child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_2()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new("Window").text_sm().font_medium())
-                    .child(
-                        Label::new(
-                            "Closing the window keeps zapret-hub running in the system tray",
-                        )
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        Switch::new("close-to-tray")
-                            .checked(self.close_to_tray)
-                            .label("Close to tray")
-                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                this.set_close_to_tray(*checked, cx)
-                            })),
-                    )
-                    .children(self.tray_available.load(Ordering::Relaxed).then(|| {
-                        Label::new("System tray is available")
-                            .text_xs()
-                            .text_color(cx.theme().success)
-                    }))
-                    .children((!self.tray_available.load(Ordering::Relaxed)).then(|| {
-                        Label::new("System tray is not available; the window will close normally")
-                            .text_xs()
-                            .text_color(cx.theme().danger)
+                Switch::new("close-to-tray")
+                    .checked(self.close_to_tray)
+                    .label("Close to tray")
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_close_to_tray(*checked, cx)
                     })),
             )
+            .children(self.tray_available.load(Ordering::Relaxed).then(|| {
+                Label::new("System tray is available")
+                    .text_xs()
+                    .text_color(cx.theme().success)
+            }))
+            .children((!self.tray_available.load(Ordering::Relaxed)).then(|| {
+                Label::new("System tray is not available; the window will close normally")
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+            }))
+    }
+
+    fn render_setting_startup(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        div()
+            .v_flex()
+            .w_full()
+            .gap_3()
             .child(
                 div()
                     .v_flex()
-                    .w_full()
                     .gap_2()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new("Startup").text_sm().font_medium())
+                    .child(Label::new("Application").text_sm().font_medium())
                     .child(
                         Label::new("Launch zapret-hub automatically when you sign in")
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(muted),
                     )
                     .child(
                         Switch::new("autostart")
@@ -252,38 +308,15 @@ impl ZapretHub {
             .child(
                 div()
                     .v_flex()
-                    .w_full()
                     .gap_2()
                     .pt_3()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(Label::new("Paths").text_sm().font_medium())
-                    .child(
-                        Label::new("Open the folders used by the engine and its strategies")
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(self.folder_row("open-engine-folder", "Engine", engine_dir, cx))
-                    .child(self.folder_row(
-                        "open-strategies-folder",
-                        "Strategies",
-                        strategy_dir,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_2()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new("Telegram").text_sm().font_medium())
+                    .child(Label::new("Telegram proxy").text_sm().font_medium())
                     .child(
                         Label::new("Start the bundled Telegram proxy together with zapret-hub")
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(muted),
                     )
                     .child(
                         Switch::new("tg-autostart")
@@ -302,28 +335,32 @@ impl ZapretHub {
                         })
                         .text_xs()
                         .text_color(if self.autostart {
-                            cx.theme().muted_foreground
+                            muted
                         } else {
                             cx.theme().danger
                         }),
                     ),
             )
-            .children(self.settings_notice.iter().map(|notice| {
-                Label::new(notice.text.clone())
-                    .text_xs()
-                    .text_color(if notice.ok {
-                        cx.theme().muted_foreground
-                    } else {
-                        cx.theme().danger
-                    })
-            }));
+    }
+
+    fn render_setting_paths(&self, cx: &mut Context<Self>) -> Div {
+        let installed = self.install_state.is_complete();
+        let engine_dir = engine_folder(&self.engine, installed);
+        let strategy_dir = strategy_folder(&self.engine, installed);
         div()
-            .id("settings-scroll")
-            .flex_1()
-            .min_h_0()
+            .v_flex()
             .w_full()
-            .child(card)
-            .overflow_y_scrollbar()
-            .into_any_element()
+            .gap_2()
+            .child(
+                Label::new(if installed {
+                    "Installed layout; the service reads these folders"
+                } else {
+                    "Loaded bundle; Install service copies it to the persistent location"
+                })
+                .text_xs()
+                .text_color(cx.theme().muted_foreground),
+            )
+            .child(self.folder_row("open-engine-folder", "Engine", engine_dir, cx))
+            .child(self.folder_row("open-strategies-folder", "Strategies", strategy_dir, cx))
     }
 }

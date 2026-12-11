@@ -203,6 +203,29 @@ fn tray_icon_ico_has_a_single_32bit_entry() {
 }
 
 #[test]
+fn settings_categories_have_stable_labels_and_ids() {
+    assert_eq!(SettingsCategory::default(), SettingsCategory::Appearance);
+    assert_eq!(
+        SettingsCategory::ALL.map(SettingsCategory::id),
+        [
+            "settings-appearance",
+            "settings-window",
+            "settings-startup",
+            "settings-paths"
+        ]
+    );
+    assert_eq!(
+        SettingsCategory::ALL.map(SettingsCategory::label),
+        ["Appearance", "Window", "Startup", "Paths"]
+    );
+    assert!(
+        SettingsCategory::ALL
+            .iter()
+            .all(|category| !category.description().is_empty())
+    );
+}
+
+#[test]
 fn tray_icon_is_argb_with_transparent_corners() {
     let data = tray_icon_argb();
     assert_eq!(data.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);

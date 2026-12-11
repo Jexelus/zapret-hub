@@ -51,6 +51,55 @@ impl AppSettings {
     }
 }
 
+/// Categories shown inside the Settings tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsCategory {
+    /// Theme and appearance.
+    #[default]
+    Appearance,
+    /// Window close behavior and the system tray.
+    Window,
+    /// Application and Telegram proxy autostart.
+    Startup,
+    /// Engine and strategy folders.
+    Paths,
+}
+
+impl SettingsCategory {
+    /// All categories, in the order they appear in the UI.
+    pub const ALL: [Self; 4] = [Self::Appearance, Self::Window, Self::Startup, Self::Paths];
+
+    /// Stable identifier for element ids.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "settings-appearance",
+            Self::Window => "settings-window",
+            Self::Startup => "settings-startup",
+            Self::Paths => "settings-paths",
+        }
+    }
+
+    /// Label shown on the category selector.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Window => "Window",
+            Self::Startup => "Startup",
+            Self::Paths => "Paths",
+        }
+    }
+
+    /// One-line explanation shown above the category controls.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Appearance => "Theme and visual preferences",
+            Self::Window => "Window close behavior and the system tray",
+            Self::Startup => "Launch the app and the Telegram proxy with the system",
+            Self::Paths => "Open the engine and strategy folders",
+        }
+    }
+}
+
 /// Default settings file path: `$XDG_CONFIG_HOME/zapret-hub/settings` on
 /// Linux, `%APPDATA%\zapret-hub\settings` on Windows.
 pub fn settings_path() -> Option<PathBuf> {

@@ -121,17 +121,19 @@ not downloaded** с кнопкой **Download engine**, а вкладка **Tele
 зеркала можно задать переменную `ZAPRET_HUB_ENGINE_BUNDLE_URL` — полный URL
 архива для скачивания.
 
-Вкладка **Settings** предлагает темы `System`, `Light` и `Dark`. Приложение
-стартует в режиме **System** и следует светлой/тёмной теме рабочего стола (в том
-числе изменениям, приходящим во время работы). Там же переключатели **Close to
-tray** (закрытие окна оставляет приложение работать в системном трее),
-**Start with the system** (автозапуск при входе в систему: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-на Windows и XDG-файл `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` на Linux) и
-**Start Telegram proxy on launch** — прокси запускается вместе с приложением;
-переключатель доступен только при включённом **Start with the system**. В блоке
-**Paths** кнопки **Open** открывают папку движка и папку его стратегий: до
-установки службы — загруженный bundle, после **Install service** — постоянный
-каталог (`C:\ProgramData\zapret` или `/opt/zapret2`).
+Вкладка **Settings** разделена на категории **Appearance**, **Window**,
+**Startup** и **Paths**. **Appearance** предлагает темы `System`, `Light` и
+`Dark`: приложение стартует в **System** и следует светлой/тёмной теме рабочего
+стола (в том числе изменениям во время работы). **Window** содержит **Close to
+tray** — закрытие окна оставляет приложение работать в системном трее.
+**Startup** объединяет автозапуск: **Start with the system** (при входе в
+систему: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` на Windows и
+XDG-файл `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` на Linux) и **Start
+Telegram proxy on launch** — прокси запускается вместе с приложением;
+переключатель доступен только при включённом автозапуске приложения. В **Paths**
+кнопки **Open** открывают папку движка и папку его стратегий: до установки
+службы — загруженный bundle, после **Install service** — постоянный каталог
+(`C:\ProgramData\zapret` или `/opt/zapret2`).
 
 ## Запуск
 
