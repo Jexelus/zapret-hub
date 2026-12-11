@@ -13,6 +13,7 @@ mod checks;
 mod command;
 mod common;
 mod engine;
+mod engine_bundle;
 mod hosts;
 mod install;
 mod paths;

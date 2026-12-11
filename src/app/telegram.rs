@@ -443,23 +443,55 @@ impl ZapretHub {
                                                     .items_center()
                                                     .gap_2()
                                                     .children(
-                                                        self.tg_setup_busy
+                                                        (self.tg_setup_busy
+                                                            || self.engine_download_busy)
                                                             .then(|| Spinner::new().small()),
                                                     )
                                                     .children(binary.is_none().then(|| {
-                                                        Button::new("tg-install")
-                                                            .label(if self.tg_setup_busy {
-                                                                "Installing…"
-                                                            } else if ready {
-                                                                "Reinstall dependencies"
-                                                            } else {
-                                                                "Install dependencies"
-                                                            })
-                                                            .secondary()
-                                                            .disabled(self.tg_setup_busy)
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.setup_tg_proxy(cx)
-                                                            }))
+                                                        div()
+                                                            .h_flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                Button::new("tg-download")
+                                                                    .label(
+                                                                        if self.engine_download_busy {
+                                                                            "Downloading…"
+                                                                        } else {
+                                                                            "Download proxy"
+                                                                        },
+                                                                    )
+                                                                    .secondary()
+                                                                    .disabled(self.engine_download_busy)
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.download_runtime(cx)
+                                                                        },
+                                                                    )),
+                                                            )
+                                                            .children(
+                                                                self.tg_bundle
+                                                                    .join("proxy")
+                                                                    .join("tg_ws_proxy.py")
+                                                                    .is_file()
+                                                                    .then(|| {
+                                                                        Button::new("tg-install")
+                                                                            .label(if self.tg_setup_busy {
+                                                                                "Installing…"
+                                                                            } else if ready {
+                                                                                "Reinstall dependencies"
+                                                                            } else {
+                                                                                "Install dependencies"
+                                                                            })
+                                                                            .ghost()
+                                                                            .disabled(self.tg_setup_busy)
+                                                                            .on_click(cx.listener(
+                                                                                |this, _, _, cx| {
+                                                                                    this.setup_tg_proxy(cx)
+                                                                                },
+                                                                            ))
+                                                                    }),
+                                                            )
                                                     })),
                                             ),
                                     )

@@ -77,6 +77,15 @@ fi
 }
 [ -d "$ENGINE/lists" ] && cp -a "$ENGINE/lists/." "$BASE/zapret-hub/lists/"
 
+# Presets, check targets and lists stay usable after the temporary download is
+# cleaned.
+for part in strategies check lists; do
+  if [ -d "$ENGINE/$part" ]; then
+    mkdir -p "$BASE/$part"
+    cp -a "$ENGINE/$part/." "$BASE/$part/"
+  fi
+done
+
 for name in zapret-lib.lua zapret-antidpi.lua zapret-auto.lua; do
   [ -f "$BASE/lua/$name" ] || fail "missing Lua helper: $name"
 done

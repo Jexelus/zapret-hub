@@ -59,7 +59,50 @@ pub fn system_install_state(engine: &Engine) -> SystemInstall {
             &engine.config,
             &systemd_unit_dirs(),
         ),
-        Platform::Windows => windows_install_state(engine),
+        Platform::Windows => {
+            windows_install_state(&windows_installed_engine(&windows_install_root()))
+        }
+    }
+}
+
+/// Persistent root used by the Windows `zapret` service.
+pub fn windows_install_root() -> PathBuf {
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("zapret")
+}
+
+/// Engine layout for a Windows service installed at `root`.
+///
+/// The strategy record stays in the per-user data directory, matching the
+/// bundled manifest, while the binaries and data files live under `root`.
+pub fn windows_installed_engine_at(root: &Path, config: &Path) -> Engine {
+    let mut engine = Engine::system_winws_at(root.to_path_buf());
+    engine.config = config.to_path_buf();
+    engine
+}
+
+/// [`windows_installed_engine_at`] with the current user's strategy record.
+pub fn windows_installed_engine(root: &Path) -> Engine {
+    let config = crate::paths::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("strategy.args");
+    windows_installed_engine_at(root, &config)
+}
+
+/// Engine that the Windows service is actually configured to run.
+///
+/// A standalone executable downloads its bundle into the temporary directory.
+/// Once the service is installed in `%ProgramData%\zapret`, service operations
+/// must target that persistent copy; otherwise applying a strategy would point
+/// the service back at the temporary download.
+pub fn windows_service_engine(engine: &Engine) -> Engine {
+    let installed = windows_installed_engine(&windows_install_root());
+    if installed.root != engine.root && installed.binary.is_file() {
+        installed
+    } else {
+        engine.clone()
     }
 }
 
@@ -262,37 +305,49 @@ pub fn windows_service_update_script(service: &str, command_line: &str, create: 
     )
 }
 
-/// Installs the Windows engine as the `zapret` service and starts it.
+/// Installs the Windows engine bundle as the `zapret` service and starts it.
 ///
-/// The bundle is not copied: the service points at `winws2.exe` inside the
-/// engine directory. The default preset is written to `engine.config` so the
-/// UI can show the active strategy.
+/// The bundle is used in place; callers that downloaded it into a temporary
+/// directory use [`install_windows_bundle`] to copy it into a persistent root.
 pub fn install_windows_zapret2<R: CommandRunner>(
     runner: &R,
     engine: &Engine,
 ) -> Result<String, String> {
-    if engine.platform != Platform::Windows {
+    install_windows_bundle(runner, engine, engine)
+}
+
+/// Copies `source` into `target` and installs the Windows `zapret` service.
+///
+/// The copy and the service update run inside one elevated PowerShell script,
+/// so the user sees a single UAC prompt. Strategies are expanded against
+/// `target`, which keeps the service command line pointing at the persistent
+/// installation instead of the temporary download directory.
+pub fn install_windows_bundle<R: CommandRunner>(
+    runner: &R,
+    source: &Engine,
+    target: &Engine,
+) -> Result<String, String> {
+    if source.platform != Platform::Windows || target.platform != Platform::Windows {
         return Err("not a Windows engine".to_string());
     }
-    let state = windows_install_state(engine);
+    let state = windows_install_state(source);
     if !state.binary {
-        return Err(format!("winws2.exe not found: {}", engine.binary.display()));
+        return Err(format!("winws2.exe not found: {}", source.binary.display()));
     }
     if !state.unit {
         return Err(format!(
             "WinDivert.dll and WinDivert64.sys are required next to {}",
-            engine.binary.display()
+            source.binary.display()
         ));
     }
 
-    let strategy = default_install_strategy(engine)?;
-    let args = windows_strategy_args(engine, &strategy)?;
-
-    let command_line = windows_service_command_line(&engine.binary, &args);
+    let strategy = default_install_strategy(source)?;
+    let args = windows_strategy_args(target, &strategy)?;
+    let command_line = windows_service_command_line(&target.binary, &args);
     let exists = runner
-        .run("sc.exe", &["query", engine.service.as_str()])
+        .run("sc.exe", &["query", target.service.as_str()])
         .success;
-    let script = windows_service_update_script(&engine.service, &command_line, !exists);
+    let script = windows_install_script(source, target, &command_line, !exists);
     let outcome = run_privileged_script(runner, &script);
     if !outcome.success {
         return Err(explain_failure(&outcome.stderr));
@@ -300,8 +355,35 @@ pub fn install_windows_zapret2<R: CommandRunner>(
 
     // The record is written only after the service update succeeds, so a
     // failed installation keeps showing the install card after a restart.
-    write_strategy_args_file(&engine.config, &strategy, engine)?;
+    write_strategy_args_file(&target.config, &strategy, target)?;
     Ok(strategy.id)
+}
+
+/// Elevated script that copies the bundle into the install root and updates
+/// the service in one UAC prompt.
+pub fn windows_install_script(
+    source: &Engine,
+    target: &Engine,
+    command_line: &str,
+    create: bool,
+) -> String {
+    let mut script = String::new();
+    if source.root != target.root {
+        script.push_str(&format!(
+            "net stop {} >$null 2>&1; New-Item -ItemType Directory -Force -Path {} -ErrorAction Stop | Out-Null; Copy-Item -Path {} -Destination {} -Recurse -Force -ErrorAction Stop; if (!(Test-Path {})) {{ exit 1 }}; ",
+            target.service,
+            powershell_quote(&target.root.to_string_lossy()),
+            powershell_quote(&source.root.join("*").to_string_lossy()),
+            powershell_quote(&target.root.to_string_lossy()),
+            powershell_quote(&target.binary.to_string_lossy()),
+        ));
+    }
+    script.push_str(&windows_service_update_script(
+        &target.service,
+        command_line,
+        create,
+    ));
+    script
 }
 
 /// Applies a preset to the Windows service and restarts it.

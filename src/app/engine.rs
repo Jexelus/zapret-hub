@@ -228,6 +228,182 @@ impl ZapretHub {
     }
 
     /// Installs the bundled zapret2 runtime and its systemd unit.
+    /// Downloads the engine bundle into the temporary directory and reloads
+    /// the engine-dependent state.
+    ///
+    /// The bundle contains the DPI engine, its strategies, host lists and the
+    /// compiled Telegram proxy, so a standalone executable needs no folders.
+    pub(crate) fn download_runtime(&mut self, cx: &mut Context<Self>) {
+        if self.engine_download_busy {
+            return;
+        }
+        self.engine_download_busy = true;
+        self.engine_download_notice = Some(Notice {
+            ok: true,
+            text: "Downloading the engine bundle…".to_string(),
+        });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    download_engine_bundle(
+                        &SystemCommands,
+                        Platform::current(),
+                        env!("CARGO_PKG_VERSION"),
+                        &engine_download_root(),
+                    )?;
+                    let engine = Engine::discover();
+                    if !engine.root.join("engine.conf").is_file() {
+                        return Err(
+                            "the downloaded bundle has no engine for this platform".to_string()
+                        );
+                    }
+                    Ok::<Engine, String>(engine)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.engine_download_busy = false;
+                match result {
+                    Ok(engine) => {
+                        view.apply_engine(engine);
+                        view.engine_download_notice = Some(Notice {
+                            ok: true,
+                            text: "Engine, strategies and Telegram proxy downloaded".to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        view.engine_download_notice = Some(Notice {
+                            ok: false,
+                            text: err,
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Replaces the selected engine and reloads everything derived from it.
+    fn apply_engine(&mut self, engine: Engine) {
+        self.engine = engine;
+        self.bundled_strategies = load_strategies(&self.engine.strategy_dir());
+        let cached_repo = strategy_repo_dir(&strategy_cache_root(), DEFAULT_STRATEGY_REPO);
+        let repository_strategies = load_strategies(&strategy_repo_search_dir(&cached_repo));
+        self.strategies = merge_strategies_for_platform(
+            self.engine.platform,
+            self.bundled_strategies.clone(),
+            repository_strategies,
+        );
+        self.active_strategy = read_active_strategy(&self.engine, &self.strategies);
+        self.check_targets = load_check_targets(&self.engine);
+        self.check_rows = self
+            .check_targets
+            .iter()
+            .map(|target| TargetRow {
+                name: target.name.clone(),
+                http: None,
+                tls12: None,
+                tls13: None,
+                ping: None,
+            })
+            .collect();
+        self.sandbox_checks.clear();
+        self.sandbox_probes.clear();
+        self.check_modal = None;
+        self.hosts_files = discover_host_lists(&self.engine);
+        self.hosts_selected = None;
+        self.tg_bundle = tg_proxy_bundle(&self.engine);
+        self.install_state = system_install_state(&self.engine);
+        self.status = ZapretStatus::read(&self.engine);
+        if tg_proxy_binary(self.engine.platform, &self.tg_bundle).is_some() {
+            self.tg_notice = Some(Notice {
+                ok: true,
+                text: "Bundled Telegram proxy is ready".to_string(),
+            });
+        }
+        self.sync_tray();
+    }
+
+    /// Whether the selected engine was found as a bundle with `engine.conf`.
+    pub(crate) fn engine_bundle_present(&self) -> bool {
+        self.engine.root.join("engine.conf").is_file()
+    }
+
+    /// Card shown to a standalone executable that has no local engine yet.
+    pub(crate) fn render_download_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let target = engine_download_root().display().to_string();
+        div()
+            .v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .v_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                Label::new("Engine files are not downloaded")
+                                    .text_lg()
+                                    .font_medium(),
+                            )
+                            .child(
+                                Label::new(format!(
+                                    "Download the DPI engine, strategies and Telegram proxy from GitHub. Files are unpacked into {target}; no folders are required next to the executable."
+                                ))
+                                .text_sm()
+                                .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .children(
+                                self.engine_download_busy
+                                    .then(|| Spinner::new().small()),
+                            )
+                            .child(
+                                Button::new("download-engine")
+                                    .label(if self.engine_download_busy {
+                                        "Downloading…"
+                                    } else {
+                                        "Download engine"
+                                    })
+                                    .primary()
+                                    .disabled(self.engine_download_busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.download_runtime(cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .children(self.engine_download_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .into_any_element()
+    }
+
     pub(crate) fn run_install(&mut self, cx: &mut Context<Self>) {
         let retry = self
             .install_notice
@@ -252,7 +428,8 @@ impl ZapretHub {
             let result = cx
                 .background_spawn(async move {
                     if engine.platform == Platform::Windows {
-                        return install_windows_zapret2(&SystemCommands, &engine);
+                        let target = windows_installed_engine(&windows_install_root());
+                        return install_windows_bundle(&SystemCommands, &engine, &target);
                     }
                     let dir = install_temp_dir();
                     let result = write_default_strategy_args(&engine, &dir)
@@ -300,9 +477,9 @@ impl ZapretHub {
         let base = system_base_dir(&self.engine).display().to_string();
         let install_text = if windows {
             format!(
-                "The {} service will be created with the default preset and started. Engine files are read from {}.",
+                "The {} service will be created with the default preset and started. Engine files are copied to {}.",
                 self.engine.service,
-                self.engine.root.display()
+                windows_install_root().display()
             )
         } else {
             format!(
@@ -416,6 +593,7 @@ impl ZapretHub {
             .install_notice
             .as_ref()
             .is_some_and(|notice| !notice.ok);
+        let needs_download = !self.engine_bundle_present() && !installed;
         div()
             .v_flex()
             .flex_1()
@@ -432,8 +610,9 @@ impl ZapretHub {
                             .v_flex()
                             .w_full()
                             .gap_4()
+                            .children(needs_download.then(|| self.render_download_card(cx)))
                             .children(
-                                (!installed || install_failed)
+                                (!needs_download && (!installed || install_failed))
                                     .then(|| self.render_install_card(cx)),
                             )
                             .child(self.render_traffic(cx))
@@ -686,6 +865,7 @@ impl ZapretHub {
 
     /// Strategy, version and config card docked at the bottom of the Engine settings tab.
     pub(crate) fn render_version_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let downloaded = self.engine.root.starts_with(engine_download_bundle_root());
         div()
             .v_flex()
             .w_full()
@@ -727,6 +907,36 @@ impl ZapretHub {
                             .min_w_0(),
                     ),
             )
+            .children(downloaded.then(|| {
+                div()
+                    .h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .children(self.engine_download_busy.then(|| Spinner::new().small()))
+                    .child(
+                        Button::new("redownload-engine")
+                            .label(if self.engine_download_busy {
+                                "Downloading…"
+                            } else {
+                                "Re-download engine"
+                            })
+                            .small()
+                            .ghost()
+                            .disabled(self.engine_download_busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.download_runtime(cx))),
+                    )
+            }))
+            .children(self.engine_download_notice.iter().map(|notice| {
+                Label::new(notice.text.clone())
+                    .text_xs()
+                    .text_color(if notice.ok {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().danger
+                    })
+            }))
             .into_any_element()
     }
 }

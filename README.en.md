@@ -76,14 +76,15 @@ them (`Restart` on the Engine tab, or the tray menu).
 The **Telegram** tab runs the bundled [Flowseal
 tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) MTProto WebSocket proxy:
 
-- `Start`, `Stop` and `Restart` manage the proxy. Release archives ship a
-  ready-to-run `engines/tg-ws-proxy/tg-ws-proxy` (`tg-ws-proxy.exe` on Windows),
-  so no Python installation or virtual environment is needed; the proxy output
-  is shown in a live log card. On Linux a proxy that is already running (for
-  example after an app restart or a crash) is detected by its `/proc` command
-  line and adopted, so `Stop` and `Restart` keep working; on Windows the proxy
-  always remains the app's child process and is terminated together with the app
-  by its job object.
+- `Start`, `Stop` and `Restart` manage the proxy. The proxy is part of the
+  downloadable engine bundle: a ready-to-run `tg-ws-proxy` (`tg-ws-proxy.exe` on
+  Windows) that needs no Python installation or virtual environment; its output
+  is shown in a live log card. If the binary is missing, the **Download proxy**
+  button fetches the bundle (see "Engines on demand"). On Linux a proxy that is
+  already running (for example after an app restart or a crash) is detected by
+  its `/proc` command line and adopted, so `Stop` and `Restart` keep working; on
+  Windows the proxy always remains the app's child process and is terminated
+  together with the app by its job object.
 - the **Connection** card edits host, port, secret and the optional Fake TLS
   domain. Settings are stored in
   `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf` (`%APPDATA%\zapret-hub\tg-proxy.conf`
@@ -102,6 +103,23 @@ tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) MTProto WebSocket proxy:
 
 The proxy works with or without zapret2 running.
 
+### Engines on demand
+
+The standalone executable does not need any folders next to it. When no
+`engines/` directory is found, the **Engine** tab shows an **Engine files are not
+downloaded** card with a **Download engine** button, and the **Telegram** tab
+shows **Download proxy** (both fetch the same bundle). The archive for the
+current version and platform is downloaded from GitHub Releases and unpacked
+into `%TEMP%\zapret-hub\engines` (`/tmp/zapret-hub/engines` on Linux). It
+contains the DPI engine, strategies, host lists and the proxy binary.
+
+**Install service** copies the engine to a persistent location
+(`C:\ProgramData\zapret` on Windows, `/opt/zapret2` on Linux), so cleaning the
+temporary directory does not break the service. If the temporary files are
+removed, the download button appears again and the installed service keeps
+running. A custom mirror can be selected with the
+`ZAPRET_HUB_ENGINE_BUNDLE_URL` environment variable (the complete archive URL).
+
 The **Settings** tab offers `System`, `Light` and `Dark` themes. The app starts
 in **System** mode, following the desktop's light/dark appearance (including
 appearance changes reported while it is running). It also has **Close to tray**
@@ -117,8 +135,9 @@ switch is available only when **Start with the system** is enabled).
 
 Prebuilt archives are published on the
 [Releases](https://github.com/Jexelus/zapret-hub/releases) page. The
-`zapret-hub-<version>-linux-x86_64.tar.gz` archive already contains the binary
-and the `engines/` directory:
+`zapret-hub-<version>-linux-x86_64.tar.gz` archive contains the binary and the
+`engines/` directory; the directory can be removed, after which the app offers
+to download the bundle into `/tmp/zapret-hub/engines`:
 
 ```bash
 tar -xzf zapret-hub-0.1.0-linux-x86_64.tar.gz
@@ -144,16 +163,21 @@ a while.
 
 ## Windows
 
-Windows builds are published in [Releases](https://github.com/Jexelus/zapret-hub/releases)
-(`zapret-hub-<version>-windows-x86_64.zip` with `zapret-hub.exe` and `engines/`,
-plus a standalone `zapret-hub.exe`). These parts already work:
+Windows builds are published in [Releases](https://github.com/Jexelus/zapret-hub/releases).
+The recommended option is the standalone `zapret-hub.exe` with no folders: the
+engine, strategies and proxy are downloaded into
+`%TEMP%\zapret-hub\engines` and copied to `C:\ProgramData\zapret` when the
+service is installed. The `zapret-hub-<version>-windows-x86_64.zip` with a
+ready `engines/` remains available for offline installation. These parts
+already work:
 
 - the vendored Flowseal build in `engines/zapret2-windows/`: `winws2.exe`,
   `cygwin1.dll`, WinDivert, lists, Lua and 24 presets with `--wf-*` filters;
 - status probing through `tasklist` (the `winws2.exe` process); the version is
   read from `version.txt` because `winws2.exe` requires administrator rights
   even for `--version`;
-- **Install service** creates the `zapret` service with the default preset;
+- **Install service** copies the engine to `C:\ProgramData\zapret` and creates
+  the `zapret` service with the default preset;
 - **Switch** updates the service `binPath`, restarts it with a single UAC
   prompt and restores the previous `strategy.args` on failure;
 - `Start` / `Stop` / `Restart` through `sc.exe` with a UAC elevation prompt;
@@ -414,7 +438,8 @@ GPUI, so it is slow).
   DBusMenu adapters, `windows.rs` uses a native `Shell_NotifyIconW` icon with a
   Win32 popup menu.
 - `crates/core/` (`zapret-hub-core`) — GPUI-free logic split into modules:
-  `platform`/`paths`/`engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
+  `platform`/`paths`/`engine`/`manifest`/`runtime`/`engine_bundle`,
+  `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
   `tray`/`theme`/`autostart`, `telegram` and `install`, with the unit tests split
   across `tests/` by module (shared stubs live in `tests/common.rs`).

@@ -55,18 +55,10 @@ impl Engine {
     }
 
     /// The Windows layout used when no bundle is found: Flowseal's package is
-    /// normally unpacked into `%ProgramData%\zapret` and runs as the `zapret`
+    /// normally installed into `%ProgramData%\zapret` and runs as the `zapret`
     /// service.
     pub fn system_winws() -> Self {
-        let root = std::env::var_os("ProgramData")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-            .join("zapret");
-        let mut engine = Self::system_winws_at(root);
-        engine.config = crate::paths::data_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("strategy.args");
-        engine
+        crate::windows_installed_engine(&crate::windows_install_root())
     }
 
     /// [`Self::system_winws`] with an explicit installation root.
@@ -216,6 +208,9 @@ impl Engine {
         if let Some(workspace) = manifest.parent().and_then(Path::parent) {
             roots.push(workspace.join("engines"));
         }
+        // Engines downloaded by a standalone executable live in the temporary
+        // directory, so no folders have to sit next to the exe.
+        roots.push(engine_download_bundle_root());
         roots
     }
 }

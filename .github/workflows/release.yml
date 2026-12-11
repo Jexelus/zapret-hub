@@ -70,7 +70,12 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Package
-        run: sh ./engines/scripts/package-release.sh "${GITHUB_REF_NAME#v}" dist
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sh ./engines/scripts/package-release.sh "$version" dist
+          engines="zapret-hub-$version-engines-linux-x86_64.tar.gz"
+          tar -czf "dist/$engines" engines
+          (cd dist && sha256sum "$engines" > "$engines.sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: dist-linux
@@ -142,6 +147,11 @@ jobs:
           "$zipHash  $name.zip" | Out-File "dist/$name.zip.sha256" -Encoding ascii
           $exeHash = (Get-FileHash 'dist/zapret-hub.exe' -Algorithm SHA256).Hash.ToLower()
           "$exeHash  zapret-hub.exe" | Out-File 'dist/zapret-hub.exe.sha256' -Encoding ascii
+
+          $enginesName = "zapret-hub-$version-engines-windows-x86_64"
+          Compress-Archive -Path 'engines' -DestinationPath "dist/$enginesName.zip" -Force
+          $enginesHash = (Get-FileHash "dist/$enginesName.zip" -Algorithm SHA256).Hash.ToLower()
+          "$enginesHash  $enginesName.zip" | Out-File "dist/$enginesName.zip.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows

@@ -429,6 +429,72 @@ fn windows_apply_restores_the_record_when_elevation_fails() {
 }
 
 #[test]
+fn windows_install_copies_the_temporary_bundle_into_the_install_root() {
+    let source_root = temp_dir("windows-copy-source");
+    let target_root = temp_dir("windows-copy-target");
+    let config = temp_dir("windows-copy-config").join("strategy.args");
+    let source = windows_bundle(&source_root);
+    let target = windows_installed_engine_at(&target_root, &config);
+    let runner = WindowsRunner::new(false, true);
+
+    let id = install_windows_bundle(&runner, &source, &target).unwrap();
+    assert_eq!(id, "flowseal-general-alt");
+    assert!(config.is_file());
+
+    let calls = runner.calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "sc.exe");
+    let script = encoded_payload(calls[1].1.last().unwrap());
+    let source_text = source_root.to_string_lossy().into_owned();
+    let target_text = target_root.to_string_lossy().into_owned();
+    let binary_text = target.binary.to_string_lossy().into_owned();
+    assert!(
+        script.contains("Copy-Item"),
+        "bundle must be copied: {script}"
+    );
+    assert!(script.contains(source_text.as_str()));
+    assert!(script.contains(target_text.as_str()));
+    assert!(script.contains(binary_text.as_str()));
+    assert!(script.contains("create zapret binPath="));
+    assert!(
+        script.contains("net stop zapret"),
+        "the running service must be stopped before replacing its files"
+    );
+
+    let _ = std::fs::remove_dir_all(&source_root);
+    let _ = std::fs::remove_dir_all(&target_root);
+    let _ = std::fs::remove_dir_all(config.parent().unwrap());
+}
+
+#[test]
+fn windows_install_skips_the_copy_for_an_installed_layout() {
+    let root = temp_dir("windows-in-place");
+    let engine = windows_bundle(&root);
+    let runner = WindowsRunner::new(false, true);
+
+    let id = install_windows_zapret2(&runner, &engine).unwrap();
+    assert_eq!(id, "flowseal-general-alt");
+
+    let calls = runner.calls.borrow();
+    let script = encoded_payload(calls[1].1.last().unwrap());
+    assert!(!script.contains("Copy-Item"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn windows_installed_engine_keeps_the_per_user_strategy_record() {
+    let root = Path::new(r"C:\ProgramData\zapret");
+    let config = Path::new(r"C:\Users\user\AppData\Local\zapret-hub\strategy.args");
+    let engine = windows_installed_engine_at(root, config);
+
+    assert_eq!(engine.root, root);
+    assert_eq!(engine.binary, root.join("bin").join("winws2.exe"));
+    assert_eq!(engine.config, config);
+    assert_eq!(engine.service, "zapret");
+}
+
+#[test]
 fn install_refuses_windows_engines() {
     let engine = Engine::system_winws_at(temp_dir("windows-install"));
     let runner = successful_runner();

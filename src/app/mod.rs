@@ -54,6 +54,8 @@ pub(crate) struct ZapretHub {
     pub(crate) install_state: SystemInstall,
     pub(crate) install_busy: bool,
     pub(crate) install_notice: Option<Notice>,
+    pub(crate) engine_download_busy: bool,
+    pub(crate) engine_download_notice: Option<Notice>,
     pub(crate) strategy_busy: bool,
     pub(crate) strategy_notice: Option<Notice>,
     pub(crate) check_targets: Vec<CheckTarget>,
@@ -220,8 +222,6 @@ impl ZapretHub {
             .new(|cx| InputState::new(window, cx).default_value(tg_config.fake_tls_domain.clone()));
         let tg_log = Arc::new(Mutex::new(LogBuffer::new(400)));
 
-        let probe_engine = engine.clone();
-
         let repo_url =
             cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_STRATEGY_REPO));
         let repo_events = cx.subscribe(&repo_url, |this, _, event: &InputEvent, cx| {
@@ -236,10 +236,13 @@ impl ZapretHub {
         let ticker = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(REFRESH_INTERVAL).await;
+                let engine = match this.update(cx, |view, _| view.engine.clone()) {
+                    Ok(engine) => engine,
+                    Err(_) => break,
+                };
                 let (status, counters) = cx
-                    .background_spawn({
-                        let engine = probe_engine.clone();
-                        async move { (ZapretStatus::read(&engine), read_traffic_counters()) }
+                    .background_spawn(async move {
+                        (ZapretStatus::read(&engine), read_traffic_counters())
                     })
                     .await;
                 let now = Instant::now();
@@ -295,6 +298,8 @@ impl ZapretHub {
             install_state,
             install_busy: false,
             install_notice: None,
+            engine_download_busy: false,
+            engine_download_notice: None,
             strategy_busy: false,
             strategy_notice: None,
             check_targets,

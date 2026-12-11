@@ -35,7 +35,9 @@ engines/
     README.md            runtime layout and limitations
   tg-ws-proxy/
     proxy/               vendored Flowseal MTProto WebSocket proxy
-    requirements.txt     Python dependencies installed by the app
+    tg-ws-proxy(.exe)    compiled proxy shipped in the release bundles
+    tg_ws_proxy_entry.py Nuitka entry point
+    requirements.txt     Python dependencies for source builds
     LICENSE              upstream MIT license
     SOURCE.md            upstream commit and copied files
 ```
@@ -177,11 +179,12 @@ cannot leave a half-written list behind.
 
 `engines/tg-ws-proxy/` holds the [Flowseal
 tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) package (MIT): the `proxy/`
-Python modules, its `requirements.txt`, the license and the upstream commit in
-`SOURCE.md`. The app looks for it next to the engine bundle (override with
-`ZAPRET_HUB_TG_PROXY_DIR`) and runs it as a subprocess from the **Telegram**
-tab. `Install dependencies` creates a virtual environment under
-`$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv`; the bundle itself is not modified.
+Python modules, the compiled `tg-ws-proxy` executable, its `requirements.txt`,
+the license and the upstream commit in `SOURCE.md`. The app looks for it next to
+the engine bundle (override with `ZAPRET_HUB_TG_PROXY_DIR`) and runs the binary
+from the **Telegram** tab; Python is not required. Source builds without the
+binary can still use `Install dependencies`, which creates a virtual
+environment under `$XDG_DATA_HOME/zapret-hub/tg-ws-proxy/venv`.
 
 ## Discovery
 
@@ -189,11 +192,30 @@ The app loads `engines/<id>/engine.conf` from the first location that has it:
 
 1. `$ZAPRET_HUB_ENGINE_DIR` (a directory containing engine subdirectories);
 2. `engines/` next to the executable (the shipped bundle layout);
-3. `engines/` in the source tree (for `cargo run`).
+3. `engines/` in the source tree (for `cargo run`);
+4. `%TEMP%\zapret-hub\engines` (Linux: `/tmp/zapret-hub/engines`), where the
+   **Download engine** button unpacks the release bundle.
 
-The engine id comes from `$ZAPRET_HUB_ENGINE` and defaults to `zapret2`.
-If no bundled manifest is found, the app falls back to the system layout
-(`/opt/zapret2/nfq2/nfqws2`, unit `zapret2`, process `nfqws2`).
+The engine id comes from `$ZAPRET_HUB_ENGINE` and defaults to `zapret2`
+(`zapret2-windows` on Windows). If no bundled manifest is found, the app falls
+back to the system layout (`/opt/zapret2/nfq2/nfqws2`, unit `zapret2`, process
+`nfqws2`).
+
+## Downloading the engine bundle
+
+The release workflow publishes platform engine bundles next to the app:
+`zapret-hub-<version>-engines-windows-x86_64.zip` and
+`zapret-hub-<version>-engines-linux-x86_64.tar.gz`. A standalone executable
+downloads the matching asset with `curl` from the release for its own version
+and unpacks it into the temporary directory with `tar`. The archive contains
+the complete `engines/` directory, including the strategies, lists and the
+telegram proxy binary. `ZAPRET_HUB_ENGINE_BUNDLE_URL` overrides the download URL
+(for mirrors or local tests).
+
+On Windows, **Install service** copies the bundle into
+`C:\ProgramData\zapret`; on Linux `install/install.sh` copies the runtime into
+`/opt/zapret2`. The installed service therefore does not depend on the
+temporary download.
 
 ## Adding another engine
 
@@ -218,7 +240,8 @@ the binary requires administrator rights even for `--version`.
 
 At runtime the app probes the process with `tasklist`, controls the service with
 `sc.exe` through a UAC prompt and uses the Windows `ping`/`curl` flags for
-target checks. **Install service** creates the service with the default preset;
+target checks. **Install service** copies the engine into
+`C:\ProgramData\zapret` and creates the service with the default preset;
 switching a preset updates the service `binPath` and restarts it.
 
 Windows strategy presets are stored in `strategies/*.strategy` and are generated

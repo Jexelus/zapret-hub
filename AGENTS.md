@@ -24,7 +24,7 @@ Linux, `sc.exe`/UAC на Windows.
   DBusMenu, `windows.rs` — нативный Win32 Shell_NotifyIcon с popup-меню.
   Меню и его действия описаны в ядре.
 - `crates/core/` (`zapret-hub-core`) — логика без зависимостей от GPUI по
-  модулям: `platform`/`paths`/`engine`/`manifest`/`runtime`,
+  модулям: `platform`/`paths`/`engine`/`manifest`/`runtime`/`engine_bundle`,
   `command`/`status`/`traffic`, `strategy`/`catalog`/`sandbox`, `checks`/`hosts`,
   `settings`/`instance`/`tray`/`theme`/`autostart`, `telegram` и `install`; unit-тесты — в
   `tests/` (по модулям, общие заглушки в `tests/common.rs`).

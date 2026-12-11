@@ -107,15 +107,21 @@ fn engine_load_from_dir_reads_manifest() {
 }
 
 #[test]
-fn bundle_roots_include_the_workspace_engines_directory() {
+fn bundle_roots_include_the_workspace_and_download_directories() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = manifest.parent().and_then(Path::parent).unwrap();
     let expected = workspace.join("engines");
+    let roots = Engine::bundle_roots();
 
     assert!(
-        Engine::bundle_roots()
+        roots
             .iter()
             .any(|root| root.as_path() == expected.as_path())
+    );
+    assert!(
+        roots
+            .iter()
+            .any(|root| root.as_path() == engine_download_bundle_root().as_path())
     );
 }
 

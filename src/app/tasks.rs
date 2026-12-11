@@ -117,7 +117,11 @@ pub(crate) fn apply_strategy_blocking(
     strategy: Strategy,
 ) -> Result<String, String> {
     if engine.platform == Platform::Windows {
-        return apply_windows_strategy(&SystemCommands, &engine, &strategy);
+        return apply_windows_strategy(
+            &SystemCommands,
+            &windows_service_engine(&engine),
+            &strategy,
+        );
     }
 
     let script = engine.check_dir().join("apply-strategy.sh");

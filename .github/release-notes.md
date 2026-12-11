@@ -1,54 +1,44 @@
-## zapret-hub 0.3.0
+## zapret-hub 0.4.0
 
-The Telegram proxy now ships as a native executable built from the vendored
-sources with Nuitka. Python and a virtual environment are no longer required on
-the target machine; the app detects the bundled binary automatically and keeps
-the Python fallback for source builds.
+zapret-hub now works as a single executable. The DPI engine, strategies and the
+Telegram proxy are downloaded from GitHub on demand with a button and unpacked
+into the system temporary directory, so no folders have to sit next to the exe.
 
 ### Downloads
 
-- `zapret-hub-0.3.0-windows-x86_64.zip` — recommended for Windows: unpack it
-  and run `zapret-hub.exe`. Keep the `engines/` directory next to the exe.
-- `zapret-hub.exe` — standalone executable (still needs an `engines/` directory
-  next to it).
-- `zapret-hub-0.3.0-linux-x86_64.tar.gz` — Linux build; unpack and run
-  `./zapret-hub`.
+- `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
+  required. Engines are downloaded from the **Download engine** button.
+- `zapret-hub-0.4.0-windows-x86_64.zip` — offline bundle with `engines/`
+  already inside; use it when the target machine has no internet access.
+- `zapret-hub-0.4.0-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+  also run with the engine folder removed and download the bundle in-app.
+- `zapret-hub-0.4.0-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.0-engines-linux-x86_64.tar.gz` — the engine bundles the app
+  downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 
-### Telegram proxy
+### First run
 
-- `engines/tg-ws-proxy/` contains a ready-to-run `tg-ws-proxy`
-  (`tg-ws-proxy.exe` on Windows). **Install dependencies** is not needed.
-- The binary is a onefile build: on first start it unpacks itself into the
-  system temporary directory and runs from there. The proxy still keeps its
-  working directory in `engines/tg-ws-proxy/`.
-- When the binary is missing (source builds), the app falls back to the Python
-  package and the `Install dependencies` setup as before.
+1. Run `zapret-hub.exe`.
+2. On the **Engine** tab press **Download engine** (or press **Download proxy**
+   on the **Telegram** tab if only the proxy is needed). The app downloads the
+   bundle for its version from this release and unpacks it into
+   `%TEMP%\zapret-hub\engines` (`/tmp/zapret-hub/engines` on Linux).
+3. Press **Install service**. On Windows the engine is copied to
+   `C:\ProgramData\zapret`; on Linux to `/opt/zapret2`. The service keeps
+   working even if the temporary folder is cleaned later.
 
-### Windows
+### Notes
 
-1. Unpack the zip and run `zapret-hub.exe`.
-2. The app asks for UAC when installing or controlling the `zapret` service.
-3. `engines/zapret2-windows/` must stay next to the executable; the active
-   strategy record is stored in `%LOCALAPPDATA%\zapret-hub\strategy.args`.
-4. **Settings → Start with the system** registers the app at sign-in.
-   **Start Telegram proxy on launch** is available only with app autostart
-   enabled and starts the bundled proxy together with the app.
-
-### Linux
-
-1. Verify and unpack the tarball:
-
-   ```bash
-   sha256sum -c zapret-hub-0.3.0-linux-x86_64.tar.gz.sha256
-   tar -xzf zapret-hub-0.3.0-linux-x86_64.tar.gz
-   cd zapret-hub-0.3.0-linux-x86_64
-   ./zapret-hub
-   ```
-
-2. `engines/` is already next to the binary in the archive.
-3. **Settings → Start with the system** writes an XDG autostart entry;
-   the Telegram proxy toggle is available only with app autostart enabled.
+- The temporary download can be removed by the OS or manually; the app offers
+  the download button again and the installed service keeps running.
+- Python is not required: the Telegram proxy ships as a compiled `tg-ws-proxy`
+  executable inside the engine bundle.
+- **Settings → Start with the system** registers the app at sign-in.
+  **Start Telegram proxy on launch** is available only with app autostart
+  enabled and starts the bundled proxy together with the app.
+- A custom bundle mirror can be set through the `ZAPRET_HUB_ENGINE_BUNDLE_URL`
+  environment variable (the value is used as the complete download URL).
 
 ### Requirements
 
@@ -56,4 +46,5 @@ the Python fallback for source builds.
   root access via `sudo -n` or `pkexec`.
 - Windows: 10/11 x86_64; administrator rights through UAC for service and
   strategy operations.
-- Python is not required for the Telegram proxy in release builds.
+- Internet access on the first run to download the engine bundle, unless the
+  offline zip is used.

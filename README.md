@@ -76,16 +76,17 @@
 Вкладка **Telegram** запускает встроенный MTProto WebSocket-прокси
 [Flowseal tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy):
 
-- `Start`, `Stop` и `Restart` управляют прокси. В релизных архивах вместе с
-  приложением поставляется готовый бинарник
-  `engines/tg-ws-proxy/tg-ws-proxy` (`tg-ws-proxy.exe` на Windows), поэтому
-  Python и виртуальное окружение не нужны; вывод прокси показывается в
-  live-логе. На Linux уже запущенный прокси (например, после перезапуска
-  приложения или падения) находится по командной строке в `/proc` и
-  подхватывается, поэтому `Stop` и `Restart` продолжают работать. На Windows
-  прокси всегда остаётся дочерним процессом приложения: он добавляется в job
-  object, который завершает его вместе с приложением (включая аварийное), а
-  `Stop` снимает всё дерево процессов через `taskkill /T /F`;
+- `Start`, `Stop` и `Restart` управляют прокси. Прокси входит в скачиваемый
+  bundle движка: это готовый бинарник `tg-ws-proxy` (`tg-ws-proxy.exe` на
+  Windows), поэтому Python и виртуальное окружение не нужны; вывод прокси
+  показывается в live-логе. Если бинарника ещё нет, кнопка **Download proxy**
+  скачивает bundle (см. раздел «Движки по требованию»). На Linux уже запущенный
+  прокси (например, после перезапуска приложения или падения) находится по
+  командной строке в `/proc` и подхватывается, поэтому `Stop` и `Restart`
+  продолжают работать. На Windows прокси всегда остаётся дочерним процессом
+  приложения: он добавляется в job object, который завершает его вместе с
+  приложением (включая аварийное), а `Stop` снимает всё дерево процессов через
+  `taskkill /T /F`;
 - карточка **Connection** редактирует host, port, secret и необязательный
   Fake TLS domain. Настройки хранятся в
   `$XDG_CONFIG_HOME/zapret-hub/tg-proxy.conf` (на Windows —
@@ -103,6 +104,23 @@
 
 Прокси работает как вместе с zapret2, так и без него.
 
+### Движки по требованию
+
+Standalone-исполняемый файл не требует папок рядом с собой. Если каталог
+`engines/` не найден, вкладка **Engine** показывает карточку **Engine files are
+not downloaded** с кнопкой **Download engine**, а вкладка **Telegram** — кнопку
+**Download proxy** (обе скачивают один bundle). Архив для текущей версии и
+платформы берётся из GitHub Releases и распаковывается в
+`%TEMP%\zapret-hub\engines` (Linux: `/tmp/zapret-hub/engines`). Bundle содержит
+движок, стратегии, списки хостов и бинарник прокси.
+
+После **Install service** движок копируется в постоянное место
+(`C:\ProgramData\zapret` на Windows, `/opt/zapret2` на Linux), поэтому очистка
+временного каталога не ломает службу. Если временные файлы всё же удалены,
+кнопка загрузки появится снова; установленная служба продолжит работать. Для
+зеркала можно задать переменную `ZAPRET_HUB_ENGINE_BUNDLE_URL` — полный URL
+архива для скачивания.
+
 Вкладка **Settings** предлагает темы `System`, `Light` и `Dark`. Приложение
 стартует в режиме **System** и следует светлой/тёмной теме рабочего стола (в том
 числе изменениям, приходящим во время работы). Там же переключатели **Close to
@@ -117,8 +135,9 @@ tray** (закрытие окна оставляет приложение раб
 ### Из релиза
 
 Готовые сборки лежат в [Releases](https://github.com/Jexelus/zapret-hub/releases).
-Архив `zapret-hub-<version>-linux-x86_64.tar.gz` уже содержит бинарник и каталог
-`engines/`:
+Архив `zapret-hub-<version>-linux-x86_64.tar.gz` содержит бинарник и каталог
+`engines/`; каталог можно удалить — приложение предложит скачать bundle в
+`/tmp/zapret-hub/engines`:
 
 ```bash
 tar -xzf zapret-hub-0.1.0-linux-x86_64.tar.gz
@@ -144,16 +163,20 @@ cargo run
 
 ## Windows
 
-Windows-сборки публикуются в [Releases](https://github.com/Jexelus/zapret-hub/releases)
-(`zapret-hub-<версия>-windows-x86_64.zip` с `zapret-hub.exe` и `engines/` внутри,
-а также отдельный `zapret-hub.exe`). Уже работают:
+Windows-сборки публикуются в [Releases](https://github.com/Jexelus/zapret-hub/releases).
+Основной вариант — отдельный `zapret-hub.exe` без папок: движок, стратегии и
+прокси скачиваются кнопкой в `%TEMP%\zapret-hub\engines`, а при установке
+службы копируются в `C:\ProgramData\zapret`. Zip
+`zapret-hub-<версия>-windows-x86_64.zip` с готовым `engines/` остаётся для
+офлайн-установки. Уже работают:
 
 - вендоренная сборка Flowseal в `engines/zapret2-windows/`: `winws2.exe`,
   `cygwin1.dll`, WinDivert, списки, Lua и 24 пресета с `--wf-*` фильтрами;
 - определение статуса через `tasklist` (процесс `winws2.exe`); версия берётся
   из `version.txt`, потому что `winws2.exe` требует прав администратора даже
   для `--version`;
-- **Install service** создаёт службу `zapret` с выбранным пресетом;
+- **Install service** копирует движок в `C:\ProgramData\zapret` и создаёт
+  службу `zapret` с выбранным пресетом;
 - **Switch** обновляет `binPath` службы и перезапускает её одним запросом UAC,
   а при ошибке возвращает предыдущий `strategy.args`;
 - `Start` / `Stop` / `Restart` через `sc.exe` с запросом прав администратора;
@@ -425,7 +448,8 @@ cargo test -p zapret-hub-core
 - `src/tray/` — системный трей: `unix.rs` — адаптеры StatusNotifierItem и
   DBusMenu, `windows.rs` — нативный `Shell_NotifyIconW` с Win32 popup-меню.
 - `crates/core/` (`zapret-hub-core`) — логика без GPUI по модулям:
-  `platform`/`paths`/`engine`/`manifest`/`runtime`, `command`/`status`/`traffic`,
+  `platform`/`paths`/`engine`/`manifest`/`runtime`/`engine_bundle`,
+  `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
   `tray`/`theme`/`autostart`, `telegram` и `install`; unit-тесты разложены по `tests/` по
   модулям (общие заглушки — в `tests/common.rs`).
