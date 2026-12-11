@@ -110,3 +110,12 @@ impl Tab {
         }
     }
 }
+
+/// Footer label with the application version and the short build hash.
+///
+/// `build.rs` injects the git revision into `ZAPRET_HUB_BUILD`; source builds
+/// without git fall back to `dev`.
+pub fn app_build_label(version: &str, build: &str) -> String {
+    let build = build.get(..7).unwrap_or(build);
+    format!("zapret-hub v{version} · build {build}")
+}

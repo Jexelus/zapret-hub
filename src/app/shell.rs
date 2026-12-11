@@ -131,6 +131,24 @@ impl ZapretHub {
                 Tab::Telegram => self.render_telegram(cx),
                 Tab::Settings => self.render_settings(cx),
             })
+            .child(self.render_build_footer(cx))
+            .into_any_element()
+    }
+
+    /// Application version and build hash in the bottom-right corner.
+    pub(crate) fn render_build_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let build = option_env!("ZAPRET_HUB_BUILD").unwrap_or("dev");
+        div()
+            .h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .justify_end()
+            .child(
+                Label::new(app_build_label(env!("CARGO_PKG_VERSION"), build))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .font_family(self.mono(cx)),
+            )
             .into_any_element()
     }
 }

@@ -1,4 +1,9 @@
-## zapret-hub 0.4.5
+## zapret-hub 0.4.6
+
+The bottom-right corner of every tab now shows the application version and the
+git build hash, for example `zapret-hub v0.4.6 · build abc1234`. This makes it
+easier to confirm which build is running when reporting an issue. Source builds
+without git show `dev`.
 
 The active strategy is now recognised when the app runs from a downloaded engine
 bundle while the zapret service uses the persistent installation in
@@ -39,12 +44,12 @@ the exe.
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.5-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.6-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.5-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.6-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-0.4.5-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.5-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.6-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.6-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 

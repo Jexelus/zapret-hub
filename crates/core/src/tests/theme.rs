@@ -37,6 +37,18 @@ fn theme_preference_labels_and_ids_are_stable() {
 }
 
 #[test]
+fn app_build_label_shows_version_and_short_build_hash() {
+    assert_eq!(
+        app_build_label("0.4.6", "f7055cf1234567890"),
+        "zapret-hub v0.4.6 · build f7055cf"
+    );
+    assert_eq!(
+        app_build_label("0.4.6", "dev"),
+        "zapret-hub v0.4.6 · build dev"
+    );
+}
+
+#[test]
 fn tab_starts_on_engine_settings() {
     assert_eq!(Tab::default(), Tab::Engine);
 }
