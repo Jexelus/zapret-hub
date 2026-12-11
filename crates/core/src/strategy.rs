@@ -302,6 +302,24 @@ pub fn parse_args_file(text: &str) -> Option<String> {
 /// by either path is recognised. A config that matches nothing is reported as
 /// a custom strategy.
 pub fn read_active_strategy(engine: &Engine, strategies: &[Strategy]) -> Option<ActiveStrategy> {
+    let installed = match engine.platform {
+        Platform::Linux => engine_at_root(engine, &strategy_install_root(engine)),
+        Platform::Windows => windows_service_engine(engine),
+    };
+    read_active_strategy_with(engine, Some(&installed), strategies)
+}
+
+/// [`read_active_strategy`] with an explicit engine used to expand placeholders.
+///
+/// The Windows service is usually installed into `%ProgramData%\zapret` while
+/// the UI may run from a downloaded bundle. The service record then contains
+/// paths of the installed engine, so matching it only against the bundle would
+/// report every applied preset as a custom configuration.
+pub(crate) fn read_active_strategy_with(
+    engine: &Engine,
+    installed: Option<&Engine>,
+    strategies: &[Strategy],
+) -> Option<ActiveStrategy> {
     let text = std::fs::read_to_string(&engine.config).ok()?;
     let args = match engine.platform {
         Platform::Linux => parse_nfqws2_opt(&text)?,
@@ -313,12 +331,10 @@ pub fn read_active_strategy(engine: &Engine, strategies: &[Strategy]) -> Option<
     }
 
     let profiles = normalized.matches("--new").count() + 1;
-    let installed = (engine.platform == Platform::Linux)
-        .then(|| engine_at_root(engine, &strategy_install_root(engine)));
     for strategy in strategies {
-        let installed_matches = installed
-            .as_ref()
-            .is_some_and(|engine| normalized == normalize_args(&strategy.expand_args(engine)));
+        let installed_matches = installed.is_some_and(|installed| {
+            normalized == normalize_args(&strategy.expand_args(installed))
+        });
         if normalized == normalize_args(&strategy.args)
             || normalized == normalize_args(&strategy.expand_args(engine))
             || installed_matches

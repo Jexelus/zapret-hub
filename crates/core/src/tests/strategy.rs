@@ -231,6 +231,55 @@ fn active_strategy_reads_the_windows_args_record() {
 }
 
 #[test]
+fn active_strategy_matches_args_expanded_for_the_installed_engine() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let bundle_root = std::env::temp_dir().join(format!(
+        "zapret-hub-active-bundle-{}-{unique}",
+        std::process::id()
+    ));
+    let installed_root = std::env::temp_dir().join(format!(
+        "zapret-hub-active-installed-{}-{unique}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&bundle_root);
+    let _ = std::fs::remove_dir_all(&installed_root);
+    std::fs::create_dir_all(&bundle_root).unwrap();
+    std::fs::create_dir_all(&installed_root).unwrap();
+
+    let bundle = Engine::system_winws_at(bundle_root.clone());
+    let installed = Engine::system_winws_at(installed_root.clone());
+    let strategy = Strategy {
+        id: "preset".into(),
+        name: "Preset".into(),
+        description: String::new(),
+        args: "--wf-tcp-out=443 --lua-init=@<LUA>/blobs.lua".into(),
+    };
+
+    // The service record is expanded against the installed engine, while the
+    // UI may be running from a downloaded bundle with a different root.
+    write_strategy_args_file(&bundle.config, &strategy, &installed).unwrap();
+
+    let matched =
+        read_active_strategy_with(&bundle, Some(&installed), std::slice::from_ref(&strategy))
+            .unwrap();
+    assert_eq!(matched.matched.as_deref(), Some("preset"));
+    assert_eq!(matched.name, "Preset");
+    assert_eq!(matched.profiles, 1);
+
+    let custom = read_active_strategy_with(&bundle, None, std::slice::from_ref(&strategy)).unwrap();
+    assert_eq!(
+        custom.matched, None,
+        "bundle expansion alone must not hide the installed-engine record"
+    );
+
+    let _ = std::fs::remove_dir_all(&bundle_root);
+    let _ = std::fs::remove_dir_all(&installed_root);
+}
+
+#[test]
 fn windows_bundle_ships_winws_presets_and_runtime_files() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")

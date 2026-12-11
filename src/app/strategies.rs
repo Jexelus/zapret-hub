@@ -333,10 +333,14 @@ impl ZapretHub {
     /// Installs the checked preset and restarts the engine service.
     pub(crate) fn apply_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.install_state.is_complete() {
-            self.apply_notice = Some(Notice {
-                ok: false,
-                text: "Install zapret2 first".to_string(),
-            });
+            let text = "Install zapret2 first".to_string();
+            if self.check_modal.is_none() {
+                self.sandbox_notice = Some(Notice {
+                    ok: false,
+                    text: text.clone(),
+                });
+            }
+            self.apply_notice = Some(Notice { ok: false, text });
             cx.notify();
             return;
         }
@@ -494,6 +498,11 @@ impl ZapretHub {
                 Label::new(notice.text.clone())
                     .text_xs()
                     .text_color(if notice.ok { muted } else { cx.theme().danger })
+            }))
+            .children((!self.install_state.is_complete()).then(|| {
+                Label::new("Install the zapret service on the Engine tab to switch presets")
+                    .text_xs()
+                    .text_color(cx.theme().danger)
             }))
             .child(
                 Label::new(if self.engine.platform == Platform::Windows {

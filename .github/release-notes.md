@@ -1,4 +1,13 @@
-## zapret-hub 0.4.4
+## zapret-hub 0.4.5
+
+The active strategy is now recognised when the app runs from a downloaded engine
+bundle while the zapret service uses the persistent installation in
+`C:\ProgramData\zapret`. The strategy record contains the installed paths, so
+the status card used to report every applied preset as `custom`. It now matches
+both the bundle and the installed engine.
+
+Clicking **Switch** before the service is installed now shows
+`Install zapret2 first` on the Strategies tab instead of silently doing nothing.
 
 Engine downloads now work on Windows machines where Schannel cannot reach the
 certificate revocation server. The first request keeps the normal TLS revocation
@@ -30,12 +39,12 @@ the exe.
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.4-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.5-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.4-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.5-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-0.4.4-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.4-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.5-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.5-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 
