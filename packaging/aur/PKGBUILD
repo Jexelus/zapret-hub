@@ -2,7 +2,7 @@
 
 pkgname=zapret-hub-bin
 _pkgname=zapret-hub
-pkgver=0.4.6
+pkgver=0.4.7
 pkgrel=1
 pkgdesc="Desktop app for managing zapret2 DPI bypass on Linux and Windows"
 arch=('x86_64')
@@ -16,7 +16,7 @@ source=("${_pkgname}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${
         "LICENSE"
         "${_pkgname}.desktop"
         "${_pkgname}.svg")
-sha256sums=('22513935152a74f9b03efe2357503b08fa36037a6d3a57626ec65a23f69a978c'
+sha256sums=('9f7cb1cf9fa4959c4817a193d75abba9d365c14289b40e77045203f620102492'
             '0e578637b9ced4c9c4c5d7a511ce56a20768e68e3e834c50739d411e698a6ba7'
             '5214a8a2ae87a201c11c855d931ce33d31180286e004c0fc3afebd32abff05c6'
             'a979dfe2050c3ca38bd1105b16d7cfd982f5d86bb42b6616094dbd115f38c9dd')
