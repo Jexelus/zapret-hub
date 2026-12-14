@@ -22,6 +22,7 @@ engines/
       install.sh          root installer for /opt/zapret2 and the systemd unit
       config.template     clean zapret2 config with @IFACE_WAN@/@NFQWS2_OPT@
       common/ init.d/ files/  vendored upstream init and firewall helpers
+      ipset/              create_ipset.sh/def.sh that build the nft sets
     LICENSE              upstream MIT license
     LICENSE-flowseal.txt Flowseal MIT license
     SOURCE.md            upstream version, artifact and SHA256
@@ -128,8 +129,8 @@ checkout is read at startup, so updates survive restarts.
 
 When no system installation is found, the **Engine settings** tab offers to
 install the bundled runtime. `install/install.sh` copies the upstream
-`common/`, `init.d/` and `files/` helpers, the `nfqws2` binary and its blobs,
-the Lua helpers and the lists into `/opt/zapret2`, then writes a config from
+`common/`, `init.d/`, `files/` and `ipset/` helpers, the `nfqws2` binary and its
+blobs, the Lua helpers and the lists into `/opt/zapret2`, then writes a config from
 `install/config.template` with the detected WAN interface and the expanded
 `flowseal-general-alt` arguments. An existing config is kept. The script then
 installs `/etc/systemd/system/zapret2.service`, enables it and starts the

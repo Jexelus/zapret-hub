@@ -65,6 +65,31 @@ fn parse_sandbox_line_reads_streamed_results() {
 }
 
 #[test]
+fn linux_check_runs_probes_inside_the_namespace() {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("engines")
+        .join("zapret2")
+        .join("check")
+        .join("run-strategy.sh");
+    let text = std::fs::read_to_string(&script).unwrap();
+
+    assert!(
+        text.contains("ip netns exec \"$NS\" curl"),
+        "the probe must run inside the throwaway namespace"
+    );
+    assert!(
+        text.contains("ip netns exec \"$NS\" \"$NFQWS2\""),
+        "the engine must run inside the namespace so it sees the NFQUEUE"
+    );
+    assert!(
+        text.contains("host_resolve_args") && text.contains("--resolve"),
+        "hostnames must be resolved on the host and pinned for curl"
+    );
+}
+
+#[test]
 fn prepare_sandbox_copies_engine_and_writes_inputs() {
     let root = std::env::temp_dir().join(format!("zapret-hub-sandbox-test-{}", std::process::id()));
     let work = root.join("work");

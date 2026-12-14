@@ -1,55 +1,46 @@
-## zapret-hub 0.4.6
+## zapret-hub 0.4.7
 
-The bottom-right corner of every tab now shows the application version and the
-git build hash, for example `zapret-hub v0.4.6 · build abc1234`. This makes it
-easier to confirm which build is running when reporting an issue. Source builds
-without git show `dev`.
+### Linux DPI bypass fix
 
-The active strategy is now recognised when the app runs from a downloaded engine
-bundle while the zapret service uses the persistent installation in
-`C:\ProgramData\zapret`. The strategy record contains the installed paths, so
-the status card used to report every applied preset as `custom`. It now matches
-both the bundle and the installed engine.
+The bundled zapret2 installation now ships the missing upstream
+`ipset/create_ipset.sh` and `def.sh` helpers. Without them the init script
+could not create the `nozapret` nft set, the firewall jump rules were never
+installed and DPI bypass did not work at all — Discord hung on
+"Checking update" on Linux. Existing installations that lack these helpers are
+now detected and offered a repair.
 
-Clicking **Switch** before the service is installed now shows
-`Install zapret2 first` on the Strategies tab instead of silently doing nothing.
+Isolated strategy checks now actually isolate the tested preset: the
+`nfqws2` engine and the probes run inside the throwaway network namespace
+(NFQUEUE queues are per network namespace), and hostnames are resolved on the
+host and pinned with `curl --resolve`. Previously both the engine and the
+probes ran on the host, so every strategy falsely reported errors against the
+active service. In a full run against Discord most presets now pass 12/12
+probes; three `fake-tls-auto` variants still fail against Discord on this
+network.
 
-Engine downloads now work on Windows machines where Schannel cannot reach the
-certificate revocation server. The first request keeps the normal TLS revocation
-check; if Windows reports `CRYPT_E_REVOCATION_OFFLINE` (`0x80092013`), the
-download is retried with curl's `--ssl-no-revoke` workaround. This fixes the
-**Engine files are not downloaded** card failing with `curl (35) schannel: ...
-CRYPT_E_REVOCATION_OFFLINE`.
+### Licensing and packaging
 
-Strategy checks stream results: after **Check all**, every preset card updates
-as soon as that preset finishes instead of waiting for the whole batch. On Linux
-the sandbox script's stdout is read line by line; on Windows the elevated check's
-`results.tsv` is polled while it runs. The progress notice shows how many presets
-are already checked and reminds that the Windows service is paused.
-
-Settings is split into **Appearance**, **Window**, **Startup** and **Paths**
-categories. **Appearance** holds the theme, **Window** the close-to-tray
-behavior, **Startup** the application and Telegram proxy autostart, and **Paths**
-the **Open** buttons for the engine and strategies folders. Before the service
-is installed the paths point at the downloaded bundle; after **Install service**
-they switch to the persistent installation (`C:\ProgramData\zapret` or
-`/opt/zapret2`).
-
-zapret-hub still works as a single executable. The DPI engine, strategies and
-the Telegram proxy are downloaded from GitHub on demand with a button and
-unpacked into the system temporary directory, so no folders have to sit next to
-the exe.
+- The project is now licensed under MIT (`LICENSE`).
+- Arch Linux: the release workflow builds `zapret-hub-bin` and publishes a
+  pacman repository on GitHub Pages. Add it with the single command from the
+  README, then install with `yay -S zapret-hub-bin` (or
+  `sudo pacman -S zapret-hub-bin`). Updates work through the regular
+  `yay -Syu` / `pacman -Syu` flow.
+- The built `zapret-hub-bin-<version>-1-x86_64.pkg.tar.zst` and its `.sha256`
+  are attached to every GitHub release.
 
 ### Downloads
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.6-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.7-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.6-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.7-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-0.4.6-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.6-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-bin-0.4.7-1-x86_64.pkg.tar.zst` — Arch Linux package (also
+  available through the pacman repository).
+- `zapret-hub-0.4.7-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.7-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 

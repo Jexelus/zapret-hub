@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=zapret-hub
+Comment=Manage zapret2 DPI bypass
+Exec=zapret-hub
+Icon=zapret-hub
+Terminal=false
+Categories=Network;
+Keywords=zapret;dpi;bypass;discord;proxy;tg;
+StartupNotify=true

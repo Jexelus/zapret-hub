@@ -24,6 +24,8 @@ standalone service:
 
 - `install/init.d/sysv/{zapret2,functions}`
 - `install/common/*.sh`
+- `install/ipset/{create_ipset.sh,def.sh}` (creates the nft sets, including
+  `nozapret`, so the init script can install its jump rules)
 - `install/files/fake/*.bin`
 - `install/config.template` (upstream config with the WAN interface and
   `NFQWS2_OPT` replaced by placeholders)

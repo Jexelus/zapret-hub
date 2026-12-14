@@ -6,9 +6,9 @@ pub const DEFAULT_INSTALL_STRATEGY: &str = "flowseal-general-alt";
 
 /// Which parts of a system zapret2 installation are present.
 ///
-/// On Linux the fields check `nfqws2`, the config and the systemd unit. On
-/// Windows they check `winws2`, the strategy record and the WinDivert files
-/// that must sit next to the binary.
+/// On Linux the fields check `nfqws2`, the config, the `ipset/` helpers used by
+/// the firewall rules and the systemd unit. On Windows they check `winws2`, the
+/// strategy record and the WinDivert files that must sit next to the binary.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemInstall {
     /// The engine binary exists (`/opt/zapret2/nfq2/nfqws2` or `winws2.exe`).
@@ -17,12 +17,17 @@ pub struct SystemInstall {
     pub config: bool,
     /// A `zapret2.service` unit exists, or the WinDivert DLL/driver do.
     pub unit: bool,
+    /// The Linux `ipset/create_ipset.sh` helper exists (always true on Windows).
+    ///
+    /// Without it the init script cannot create the `nozapret` nft set and the
+    /// firewall jump rules are never installed, so traffic is not bypassed.
+    pub ipset_helpers: bool,
 }
 
 impl SystemInstall {
-    /// Whether the engine, its config and the service unit are all present.
+    /// Whether the engine, its config, the ipset helpers and the unit are present.
     pub fn is_complete(&self) -> bool {
-        self.binary && self.config && self.unit
+        self.binary && self.config && self.unit && self.ipset_helpers
     }
 }
 
@@ -135,6 +140,8 @@ pub fn windows_install_state(engine: &Engine) -> SystemInstall {
         unit: dir.is_some_and(|dir| {
             dir.join("WinDivert.dll").is_file() && dir.join("WinDivert64.sys").is_file()
         }),
+        // ipset helpers are a Linux-only part of the firewall setup.
+        ipset_helpers: true,
     }
 }
 
@@ -146,10 +153,12 @@ pub fn system_install_state_at(
     unit_dirs: &[PathBuf],
 ) -> SystemInstall {
     let unit_name = format!("{}.service", engine.service);
+    let base = config.parent().unwrap_or_else(|| Path::new("/"));
     SystemInstall {
         binary: binary_dir.join("nfqws2").is_file(),
         config: config.is_file(),
         unit: unit_dirs.iter().any(|dir| dir.join(&unit_name).is_file()),
+        ipset_helpers: base.join("ipset").join("create_ipset.sh").is_file(),
     }
 }
 

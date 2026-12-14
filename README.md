@@ -156,6 +156,32 @@ cd zapret-hub-0.1.0-linux-x86_64
 сервисом нужны права root: приложение использует `sudo -n`, при недоступности —
 `pkexec`. Контрольная сумма архива лежит рядом в файле `.sha256`.
 
+### Arch Linux (AUR)
+
+Пакет `zapret-hub-bin` публикуется в AUR (имя `zapret-hub` уже занято другим,
+не связанным приложением):
+
+```bash
+yay -S zapret-hub-bin
+```
+
+Пока регистрация новых аккаунтов в AUR закрыта, тот же пакет публикуется в
+собственном pacman-репозитории на GitHub Pages (ветка `gh-pages`). Включите
+Pages в настройках репозитория (`Deploy from a branch` → `gh-pages` / `/`),
+затем добавьте репозиторий одной командой:
+
+```bash
+grep -q '^\[zapret-hub\]' /etc/pacman.conf || printf '\n[zapret-hub]\nSigLevel = Optional TrustAll\nServer = https://jexelus.github.io/zapret-hub/$arch\n' | sudo tee -a /etc/pacman.conf
+```
+
+затем `sudo pacman -Sy && yay -S zapret-hub-bin` (или
+`sudo pacman -S zapret-hub-bin`). Обновления приходят как обычно:
+`yay -Syu` или `sudo pacman -Syu zapret-hub-bin`. Готовый `.pkg.tar.zst` также
+прикрепляется к каждому релизу — его можно поставить через
+`sudo pacman -U ./zapret-hub-bin-*-x86_64.pkg.tar.zst`. Пакет ставит бинарник и
+`engines/` в `/opt/zapret-hub`, симлинк `/usr/bin/zapret-hub`, `.desktop`-файл и
+иконку.
+
 ### Из исходников
 
 ```bash
@@ -234,7 +260,9 @@ cargo test -p zapret-hub-core
 
 - копирует встроенный runtime (`nfqws2`, блобы, Lua-хелперы и списки) в
   `/opt/zapret2`;
-- устанавливает upstream init-скрипты и unit `zapret2.service`;
+- устанавливает upstream init-скрипты, хелперы `ipset/` (`create_ipset.sh`,
+  `def.sh`), которые создают nft-множества для правил файрвола, и unit
+  `zapret2.service`;
 - генерирует `/opt/zapret2/config` из пресета `flowseal-general-alt` и
   определяет WAN-интерфейс по маршруту по умолчанию;
 - включает и запускает сервис (через `sudo -n` или `pkexec`).
@@ -314,9 +342,12 @@ args = --lua-init=@<LUA>/blobs.lua --lua-init=@<LUA>/zapret-lib.lua \
    каталог и записывает развёрнутые аргументы пресета по одному на строку.
 2. `check/run-strategy.sh` запускается от root (`sudo -n`, с откатом на
    `pkexec`).
-3. Скрипт создаёт одноразовый network namespace с парой veth и NAT, запускает
-   отдельный `nfqws2` на своём NFQUEUE и ставит в очередь только HTTP/TLS
-   трафик внутри этого namespace.
+3. Скрипт создаёт одноразовый network namespace с парой veth и NAT и ставит в
+   очередь HTTP/TLS трафик внутри этого namespace. Отдельный `nfqws2`
+   запускается **в том же namespace** на своём NFQUEUE, потому что очереди
+   NFQUEUE привязаны к network namespace. Имена хостов резолвятся на хосте и
+   закрепляются через `curl --resolve`, так как из namespace недоступен
+   `127.0.0.53` от `systemd-resolved`.
 4. Подсеть песочницы помечается `0x40000000`, поэтому запущенный на хосте
    zapret2 пропускает эти пакеты. Активная стратегия продолжает работать без
    изменений.
@@ -464,3 +495,9 @@ cargo test -p zapret-hub-core
   цели проверок (по умолчанию `zapret2` и Windows-сборка в
   `engines/zapret2-windows`), а также вендоренный `tg-ws-proxy` и собранный из
   него бинарник прокси для вкладки Telegram.
+
+## Лицензия
+
+Код проекта распространяется по лицензии MIT — см. [`LICENSE`](LICENSE).
+Вендоренные движки и прокси сохраняют собственные лицензии
+(`engines/.../LICENSE*`).

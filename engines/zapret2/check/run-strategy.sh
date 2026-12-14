@@ -63,6 +63,7 @@ trap cleanup EXIT INT TERM
 command -v ip >/dev/null 2>&1 || fail "ip is not installed"
 command -v nft >/dev/null 2>&1 || fail "nft is not installed"
 command -v curl >/dev/null 2>&1 || fail "curl is not installed"
+command -v getent >/dev/null 2>&1 || fail "getent is not installed"
 [ -x "$NFQWS2" ] || fail "nfqws2 not found: $NFQWS2"
 [ -f "$WORKDIR/order.txt" ] || fail "order.txt missing"
 [ -f "$WORKDIR/targets.tsv" ] || fail "targets.tsv missing"
@@ -104,12 +105,35 @@ ip netns exec "$NS" nft "add chain inet $TEST_TABLE out { type filter hook outpu
 ip netns exec "$NS" nft "add rule inet $TEST_TABLE out meta mark 0x40000000 accept"
 ip netns exec "$NS" nft "add rule inet $TEST_TABLE out tcp dport { 80, 443 } queue num $QNUM bypass"
 
+# Prints curl --resolve options for the URL host. The probes run inside a
+# network namespace where the host's systemd-resolved stub (127.0.0.53) is not
+# reachable, so hostnames are resolved on the host and pinned for curl.
+host_resolve_args() {
+  url=$1
+  scheme=${url%%://*}
+  rest=${url#*://}
+  authority=${rest%%/*}
+  host=${authority%%:*}
+  case $authority in
+    *:*) port=${authority##*:} ;;
+    *) [ "$scheme" = "http" ] && port=80 || port=443 ;;
+  esac
+  [ -n "$host" ] || return 0
+  getent ahostsv4 "$host" 2>/dev/null |
+    awk '{print $1}' |
+    sort -u |
+    while IFS= read -r ip; do
+      [ -n "$ip" ] && printf ' --resolve %s:%s:%s' "$host" "$port" "$ip"
+    done
+}
+
 probe_target() {
   strategy=$1
   target=$2
   url=$3
   result=$4
   : > "$result"
+  resolve_args=$(host_resolve_args "$url")
 
   for proto in HTTP TLS1.2 TLS1.3; do
     case $proto in
@@ -119,8 +143,8 @@ probe_target() {
     esac
     err="$result.err.$proto"
     # shellcheck disable=SC2086
-    if curl -4 -q --noproxy '*' -I -s -m "$TIMEOUT" --connect-timeout 3 \
-      -o /dev/null -w '%{http_code}' --show-error $flags "$url" >/dev/null 2>"$err"; then
+    if ip netns exec "$NS" curl -4 -q --noproxy '*' -I -s -m "$TIMEOUT" --connect-timeout 3 \
+      -o /dev/null -w '%{http_code}' --show-error $resolve_args $flags "$url" >/dev/null 2>"$err"; then
       state=OK
     else
       code=$?
@@ -150,7 +174,9 @@ while IFS= read -r strategy; do
     set -- "$@" "$arg"
   done < "$args_file"
 
-  "$NFQWS2" --qnum="$QNUM" --fwmark=0x40000000 "$@" >"$TMP/nfq.log" 2>&1 &
+  # NFQUEUE queues are per network namespace: the engine must run inside the
+  # sandbox netns, otherwise it never sees the queued packets.
+  ip netns exec "$NS" "$NFQWS2" --qnum="$QNUM" --fwmark=0x40000000 "$@" >"$TMP/nfq.log" 2>&1 &
   NFQWS_PID=$!
   sleep 1
 

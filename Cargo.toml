@@ -1,11 +1,12 @@
 [package]
 name = "zapret-hub"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 rust-version = "1.100"
 description = "Desktop app for managing zapret2 on Linux and Windows"
 repository = "https://github.com/Jexelus/zapret-hub"
 readme = "README.md"
+license = "MIT"
 
 [workspace]
 members = ["crates/core"]

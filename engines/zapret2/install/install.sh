@@ -37,6 +37,8 @@ info() {
 [ -d "$ENGINE" ] || fail "engine dir not found: $ENGINE"
 [ -d "$ASSETS" ] || fail "install assets not found: $ASSETS"
 [ -f "$ASSETS/config.template" ] || fail "config template not found"
+[ -f "$ASSETS/ipset/create_ipset.sh" ] || fail "ipset helper not found: create_ipset.sh"
+[ -f "$ASSETS/ipset/def.sh" ] || fail "ipset helper not found: def.sh"
 [ -f "$ARGS_FILE" ] || fail "strategy args file not found: $ARGS_FILE"
 if [ "$SKIP_SERVICE" != 1 ]; then
   command -v systemctl >/dev/null 2>&1 || fail "systemctl is not installed"

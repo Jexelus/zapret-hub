@@ -156,6 +156,31 @@ It requires Linux x86_64 with systemd and Wayland or X11. Installing and
 controlling the service needs root: the app uses `sudo -n` and falls back to
 `pkexec`. The archive checksum is published next to it in a `.sha256` file.
 
+### Arch Linux (AUR)
+
+The package is published on the AUR as `zapret-hub-bin` (the name `zapret-hub`
+is already used by an unrelated application):
+
+```bash
+yay -S zapret-hub-bin
+```
+
+While new AUR account registration is closed, the same package is also
+published as a pacman repository on GitHub Pages (the `gh-pages` branch). Enable
+Pages in the repository settings (`Deploy from a branch` → `gh-pages` / `/`),
+then add the repository with one command:
+
+```bash
+grep -q '^\[zapret-hub\]' /etc/pacman.conf || printf '\n[zapret-hub]\nSigLevel = Optional TrustAll\nServer = https://jexelus.github.io/zapret-hub/$arch\n' | sudo tee -a /etc/pacman.conf
+```
+
+then run `sudo pacman -Sy && yay -S zapret-hub-bin` (or
+`sudo pacman -S zapret-hub-bin`). Updates work as usual: `yay -Syu` or
+`sudo pacman -Syu zapret-hub-bin`. The built `.pkg.tar.zst` is also attached to
+every release, so `sudo pacman -U ./zapret-hub-bin-*-x86_64.pkg.tar.zst` works
+too. The package installs the binary and `engines/` into `/opt/zapret-hub`, a
+`/usr/bin/zapret-hub` symlink, a `.desktop` file and an icon.
+
 ### From source
 
 ```bash
@@ -234,7 +259,9 @@ card. **Install zapret2**:
 
 - copies the bundled runtime (`nfqws2`, blobs, Lua helpers and lists) to
   `/opt/zapret2`;
-- installs the upstream init scripts and the `zapret2.service` unit;
+- installs the upstream init scripts, the `ipset/` helpers (`create_ipset.sh`,
+  `def.sh`) that create the nft sets used by the firewall rules, and the
+  `zapret2.service` unit;
 - generates `/opt/zapret2/config` from the `flowseal-general-alt` preset and
   detects the WAN interface from the default route;
 - enables and starts the service (through `sudo -n` or `pkexec`).
@@ -310,9 +337,12 @@ active one:
 1. The app copies the engine binary, Lua helpers and lists to a temporary
    directory and writes the expanded preset arguments one per line.
 2. `check/run-strategy.sh` runs as root (`sudo -n`, falling back to `pkexec`).
-3. The script creates a throwaway network namespace with a veth pair and NAT,
-   starts a private `nfqws2` on a separate NFQUEUE and queues only HTTP/TLS
-   traffic inside that namespace.
+3. The script creates a throwaway network namespace with a veth pair and NAT
+   and queues only HTTP/TLS traffic inside that namespace. The private
+   `nfqws2` runs **inside the same namespace** on a separate NFQUEUE, because
+   NFQUEUE queues are per network namespace. Hostnames are resolved on the host
+   and pinned with `curl --resolve`, since the namespace cannot reach
+   `systemd-resolved`'s `127.0.0.53` stub.
 4. The sandbox subnet is marked with `0x40000000`, so the host's running
    zapret2 skips those packets. The currently active strategy keeps running
    unchanged.
@@ -454,3 +484,9 @@ GPUI, so it is slow).
   and check targets (default: `zapret2`, plus the Windows build in
   `engines/zapret2-windows`), and the vendored `tg-ws-proxy` source together
   with its compiled proxy binary used by the Telegram tab.
+
+## License
+
+The project code is licensed under MIT — see [`LICENSE`](LICENSE).
+Vendored engines and the proxy keep their own licenses
+(`engines/.../LICENSE*`).

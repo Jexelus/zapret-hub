@@ -47,16 +47,45 @@ fn system_install_state_detects_every_part() {
             binary: true,
             config: true,
             unit: false,
+            ipset_helpers: false,
         }
     );
     assert!(!state.is_complete());
 
+    // A unit alone is not enough: the firewall helpers must be present too.
     std::fs::write(units.join("custom-service.service"), b"").unwrap();
+    assert!(!system_install_state_at(&engine, &binary_dir, &config, &unit_dirs).is_complete());
+
+    let ipset = root.join("ipset");
+    std::fs::create_dir_all(&ipset).unwrap();
+    std::fs::write(ipset.join("create_ipset.sh"), b"#!/bin/sh\n").unwrap();
     assert!(system_install_state_at(&engine, &binary_dir, &config, &unit_dirs).is_complete());
 
     std::fs::remove_file(binary_dir.join("nfqws2")).unwrap();
     assert!(!system_install_state_at(&engine, &binary_dir, &config, &unit_dirs).is_complete());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bundled_install_assets_include_ipset_helpers() {
+    let install = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("engines")
+        .join("zapret2")
+        .join("install")
+        .join("ipset");
+
+    for name in ["create_ipset.sh", "def.sh"] {
+        let path = install.join(name);
+        assert!(path.is_file(), "missing bundled asset: {}", path.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert!(mode & 0o111 != 0, "{} is not executable", path.display());
+        }
+    }
 }
 
 #[test]
@@ -136,9 +165,14 @@ fn windows_install_state_checks_binary_strategy_and_windivert_files() {
     std::fs::create_dir_all(&bin).unwrap();
     let engine = Engine::system_winws_at(root.clone());
 
-    assert_eq!(
-        windows_install_state(&engine),
-        SystemInstall::default(),
+    let missing = windows_install_state(&engine);
+    assert!(!missing.binary && !missing.config && !missing.unit);
+    assert!(
+        missing.ipset_helpers,
+        "ipset helpers do not apply to Windows"
+    );
+    assert!(
+        !missing.is_complete(),
         "missing files must not count as installed"
     );
 

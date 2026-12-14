@@ -1,0 +1,44 @@
+# Maintainer: Jexelus <Jexelus@users.noreply.github.com>
+
+pkgname=zapret-hub-bin
+_pkgname=zapret-hub
+pkgver=0.4.6
+pkgrel=1
+pkgdesc="Desktop app for managing zapret2 DPI bypass on Linux and Windows"
+arch=('x86_64')
+url="https://github.com/Jexelus/zapret-hub"
+license=('MIT')
+depends=('glibc' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+         'curl' 'iputils' 'iproute2' 'nftables' 'polkit')
+optdepends=('sudo: passwordless privileged actions via sudo -n')
+options=('!strip' '!debug')
+source=("${_pkgname}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-x86_64.tar.gz"
+        "LICENSE"
+        "${_pkgname}.desktop"
+        "${_pkgname}.svg")
+sha256sums=('22513935152a74f9b03efe2357503b08fa36037a6d3a57626ec65a23f69a978c'
+            '0e578637b9ced4c9c4c5d7a511ce56a20768e68e3e834c50739d411e698a6ba7'
+            '5214a8a2ae87a201c11c855d931ce33d31180286e004c0fc3afebd32abff05c6'
+            'a979dfe2050c3ca38bd1105b16d7cfd982f5d86bb42b6616094dbd115f38c9dd')
+
+package() {
+  local src="${srcdir}/${_pkgname}-${pkgver}-linux-x86_64"
+
+  install -d "$pkgdir/opt/${_pkgname}"
+  install -m755 "$src/${_pkgname}" "$pkgdir/opt/${_pkgname}/${_pkgname}"
+  cp -a "$src/engines" "$pkgdir/opt/${_pkgname}/engines"
+
+  # current_exe() resolves this symlink, so the app finds /opt/zapret-hub/engines.
+  install -d "$pkgdir/usr/bin"
+  ln -s "/opt/${_pkgname}/${_pkgname}" "$pkgdir/usr/bin/${_pkgname}"
+
+  install -Dm644 "$srcdir/${_pkgname}.desktop" \
+    "$pkgdir/usr/share/applications/${_pkgname}.desktop"
+  install -Dm644 "$srcdir/${_pkgname}.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/${_pkgname}.svg"
+  install -Dm644 "$srcdir/LICENSE" \
+    "$pkgdir/usr/share/licenses/${pkgname}/LICENSE"
+
+  install -d "$pkgdir/usr/share/doc/${_pkgname}"
+  cp "$src/README.md" "$src/README.en.md" "$pkgdir/usr/share/doc/${_pkgname}/"
+}

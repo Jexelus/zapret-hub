@@ -178,9 +178,53 @@ jobs:
           name: dist-windows
           path: dist/*
 
+  arch:
+    name: Arch package
+    needs: [linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install git
+        run: pacman -Syu --noconfirm --needed git curl
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux
+          path: artifacts
+      - name: Build package
+        run: |
+          useradd -m builder
+          chown -R builder:builder .
+          version="${GITHUB_REF_NAME#v}"
+          tarball="$PWD/artifacts/zapret-hub-${version}-linux-x86_64.tar.gz"
+          su builder -c "cd packaging/aur && ./update.sh '${version}' '${tarball}' && makepkg -f --noconfirm --nodeps"
+      - name: Collect package and repository
+        run: |
+          mkdir -p dist repo/x86_64
+          pkg=$(ls packaging/aur/zapret-hub-bin-*.pkg.tar.zst | head -n 1)
+          cp "$pkg" dist/
+          (cd dist && sha256sum "$(basename "$pkg")" > "$(basename "$pkg").sha256")
+          cp "$pkg" repo/x86_64/
+          cd repo/x86_64
+          repo-add zapret-hub.db.tar.gz "$(basename "$pkg")"
+          # GitHub Pages/raw do not resolve the symlinks repo-add creates.
+          rm -f zapret-hub.db zapret-hub.files
+          cp zapret-hub.db.tar.gz zapret-hub.db
+          cp zapret-hub.files.tar.gz zapret-hub.files
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-arch
+          path: dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-repo
+          path: repo/*
+
   publish:
     name: Publish release
-    needs: [linux, windows]
+    needs: [linux, windows, arch]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -198,3 +242,22 @@ jobs:
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
+
+  arch-repo:
+    name: Publish Arch repository
+    needs: [publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-repo
+          path: public
+      - name: Disable Jekyll
+        run: touch public/.nojekyll
+      - uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
+          publish_branch: gh-pages
+          force_orphan: true
+          commit_message: "Publish Arch repository ${{ github.ref_name }}"
