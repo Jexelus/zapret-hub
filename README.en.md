@@ -166,9 +166,8 @@ yay -S zapret-hub-bin
 ```
 
 While new AUR account registration is closed, the same package is also
-published as a pacman repository on GitHub Pages (the `gh-pages` branch). Enable
-Pages in the repository settings (`Deploy from a branch` → `gh-pages` / `/`),
-then add the repository with one command:
+published as a pacman repository on GitHub Pages (the `gh-pages` branch). Add
+the repository with one command:
 
 ```bash
 grep -q '^\[zapret-hub\]' /etc/pacman.conf || printf '\n[zapret-hub]\nSigLevel = Optional TrustAll\nServer = https://jexelus.github.io/zapret-hub/$arch\n' | sudo tee -a /etc/pacman.conf

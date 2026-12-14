@@ -166,9 +166,8 @@ yay -S zapret-hub-bin
 ```
 
 Пока регистрация новых аккаунтов в AUR закрыта, тот же пакет публикуется в
-собственном pacman-репозитории на GitHub Pages (ветка `gh-pages`). Включите
-Pages в настройках репозитория (`Deploy from a branch` → `gh-pages` / `/`),
-затем добавьте репозиторий одной командой:
+собственном pacman-репозитории на GitHub Pages (ветка `gh-pages`). Добавьте
+репозиторий одной командой:
 
 ```bash
 grep -q '^\[zapret-hub\]' /etc/pacman.conf || printf '\n[zapret-hub]\nSigLevel = Optional TrustAll\nServer = https://jexelus.github.io/zapret-hub/$arch\n' | sudo tee -a /etc/pacman.conf
