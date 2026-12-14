@@ -45,6 +45,7 @@ pub(crate) struct ZapretHub {
     pub(crate) engine: Engine,
     pub(crate) active_tab: Tab,
     pub(crate) theme: ThemePreference,
+    pub(crate) language: Language,
     pub(crate) strategies: Vec<Strategy>,
     pub(crate) bundled_strategies: Vec<Strategy>,
     pub(crate) selected_strategy: Option<String>,
@@ -336,8 +337,14 @@ impl ZapretHub {
             tg_setup_busy: false,
             tg_notice: tg_external_pid.map(|pid| Notice {
                 ok: true,
-                text: format!("Attached to the running proxy (pid {pid})"),
+                text: match settings.language {
+                    Language::English => format!("Attached to the running proxy (pid {pid})"),
+                    Language::Russian => {
+                        format!("Подключено к запущенному прокси (pid {pid})")
+                    }
+                },
             }),
+            language: settings.language,
             close_to_tray: settings.close_to_tray,
             autostart,
             tg_autostart: settings.tg_autostart,

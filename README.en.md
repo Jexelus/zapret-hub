@@ -123,9 +123,14 @@ If Windows cannot check the TLS certificate revocation during the download
 (`CRYPT_E_REVOCATION_OFFLINE`), the app retries it with revocation checking
 disabled.
 
-The **Settings** tab is split into **Appearance**, **Window**, **Startup** and
-**Paths** categories. **Appearance** offers `System`, `Light` and `Dark` themes;
-the app starts in **System** mode and follows the desktop's light/dark appearance.
+The **Settings** tab is split into **Appearance**, **Language**, **Window**,
+**Startup** and **Paths** categories (in Russian: **Оформление**, **Язык**,
+**Окно**, **Автозапуск**, **Пути**). **Language** switches the interface between
+**English** and **Русский**: the change applies immediately to the window and
+tray menu and is stored in `$XDG_CONFIG_HOME/zapret-hub/settings` as
+`language = en` or `language = ru` (English by default). **Appearance** offers
+`System`, `Light` and `Dark` themes; the app starts in **System** mode and
+follows the desktop's light/dark appearance.
 **Window** contains **Close to tray** (keeps the app running in the system tray
 when the window is closed). **Startup** groups autostart: **Start with the
 system** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and
@@ -477,7 +482,7 @@ GPUI, so it is slow).
   `platform`/`paths`/`engine`/`manifest`/`runtime`/`engine_bundle`,
   `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme`/`autostart`, `telegram` and `install`, with the unit tests split
+  `tray`/`theme`/`i18n`/`autostart`, `telegram` and `install`, with the unit tests split
   across `tests/` by module (shared stubs live in `tests/common.rs`).
 - `engines/` — bundled DPI engines, their manifests, strategy presets, lists
   and check targets (default: `zapret2`, plus the Windows build in

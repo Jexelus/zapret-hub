@@ -22,6 +22,24 @@ impl ZapretHub {
         cx.notify();
     }
 
+    /// Switches the interface language, persisting it and updating the tray.
+    pub(crate) fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        self.persist_settings();
+        self.sync_tray();
+        self.settings_notice = Some(Notice {
+            ok: true,
+            text: match language {
+                Language::English => "Interface language: English".to_string(),
+                Language::Russian => "Язык интерфейса: русский".to_string(),
+            },
+        });
+        cx.notify();
+    }
+
     /// Persists the close-to-tray preference and updates the close handler.
     pub(crate) fn set_close_to_tray(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.close_to_tray = checked;
@@ -38,9 +56,14 @@ impl ZapretHub {
                 self.settings_notice = Some(Notice {
                     ok: true,
                     text: if checked {
-                        "zapret-hub will start when you sign in".to_string()
+                        self.t(
+                            "zapret-hub will start when you sign in",
+                            "zapret-hub будет запускаться при входе в систему",
+                        )
+                        .to_string()
                     } else {
-                        "Autostart disabled".to_string()
+                        self.t("Autostart disabled", "Автозапуск отключён")
+                            .to_string()
                     },
                 });
             }
@@ -61,9 +84,17 @@ impl ZapretHub {
         self.settings_notice = Some(Notice {
             ok: true,
             text: if checked {
-                "Telegram proxy will start with zapret-hub".to_string()
+                self.t(
+                    "Telegram proxy will start with zapret-hub",
+                    "Telegram-прокси будет запускаться вместе с zapret-hub",
+                )
+                .to_string()
             } else {
-                "Telegram proxy autostart disabled".to_string()
+                self.t(
+                    "Telegram proxy autostart disabled",
+                    "Автозапуск Telegram-прокси отключён",
+                )
+                .to_string()
             },
         });
         cx.notify();
@@ -76,6 +107,7 @@ impl ZapretHub {
                 &AppSettings {
                     close_to_tray: self.close_to_tray,
                     tg_autostart: self.tg_autostart,
+                    language: self.language,
                 },
             );
         }
@@ -92,7 +124,14 @@ impl ZapretHub {
         if !path.is_dir() {
             self.settings_notice = Some(Notice {
                 ok: false,
-                text: format!("The {name} folder is not available: {}", path.display()),
+                text: match self.language {
+                    Language::English => {
+                        format!("The {name} folder is not available: {}", path.display())
+                    }
+                    Language::Russian => {
+                        format!("Папка «{name}» недоступна: {}", path.display())
+                    }
+                },
             });
             cx.notify();
             return;
@@ -106,13 +145,19 @@ impl ZapretHub {
                 });
                 self.settings_notice = Some(Notice {
                     ok: true,
-                    text: format!("Opened the {name} folder"),
+                    text: match self.language {
+                        Language::English => format!("Opened the {name} folder"),
+                        Language::Russian => format!("Папка «{name}» открыта"),
+                    },
                 });
             }
             Err(err) => {
                 self.settings_notice = Some(Notice {
                     ok: false,
-                    text: format!("Cannot open the {name} folder: {err}"),
+                    text: match self.language {
+                        Language::English => format!("Cannot open the {name} folder: {err}"),
+                        Language::Russian => format!("Не удалось открыть папку «{name}»: {err}"),
+                    },
                 });
             }
         }
@@ -134,10 +179,10 @@ impl ZapretHub {
             .w_full()
             .items_end()
             .gap_3()
-            .child(self.field(label, &display, cx).flex_1().min_w_0())
+            .child(self.field(id, label, &display, cx).flex_1().min_w_0())
             .child(
                 Button::new(id)
-                    .label("Open")
+                    .label(self.t("Open", "Открыть"))
                     .small()
                     .secondary()
                     .disabled(!available)
@@ -165,15 +210,20 @@ impl ZapretHub {
                 div()
                     .v_flex()
                     .gap_1()
-                    .child(Label::new(category.label()).text_lg().font_medium())
                     .child(
-                        Label::new(category.description())
+                        Label::new(category.label(self.language))
+                            .text_lg()
+                            .font_medium(),
+                    )
+                    .child(
+                        Label::new(category.description(self.language))
                             .text_sm()
                             .text_color(muted),
                     ),
             )
             .child(match category {
                 SettingsCategory::Appearance => self.render_setting_appearance(cx),
+                SettingsCategory::Language => self.render_setting_language(cx),
                 SettingsCategory::Window => self.render_setting_window(cx),
                 SettingsCategory::Startup => self.render_setting_startup(cx),
                 SettingsCategory::Paths => self.render_setting_paths(cx),
@@ -200,7 +250,7 @@ impl ZapretHub {
                             .outline()
                             .children(SettingsCategory::ALL.into_iter().map(|category| {
                                 Button::new(category.id())
-                                    .label(category.label())
+                                    .label(category.label(self.language))
                                     .selected(self.settings_category == category)
                             }))
                             .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
@@ -230,7 +280,7 @@ impl ZapretHub {
                     .outline()
                     .children(ThemePreference::ALL.into_iter().map(|preference| {
                         Button::new(preference.id())
-                            .label(preference.label())
+                            .label(preference.label(self.language))
                             .selected(self.theme == preference)
                     }))
                     .on_click(cx.listener(|this, clicks: &Vec<usize>, window, cx| {
@@ -243,9 +293,44 @@ impl ZapretHub {
                     })),
             )
             .child(
-                Label::new("System follows the desktop light or dark mode")
-                    .text_xs()
-                    .text_color(muted),
+                Label::new(self.t(
+                    "System follows the desktop light or dark mode",
+                    "Системная тема следует светлому или тёмному режиму рабочего стола",
+                ))
+                .text_xs()
+                .text_color(muted),
+            )
+    }
+
+    fn render_setting_language(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        div()
+            .v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                ButtonGroup::new("language")
+                    .outline()
+                    .children(Language::ALL.into_iter().map(|language| {
+                        Button::new(language.id())
+                            .label(language.label())
+                            .selected(self.language == language)
+                    }))
+                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                        if let Some(language) =
+                            clicks.first().and_then(|index| Language::ALL.get(*index))
+                        {
+                            this.set_language(*language, cx);
+                        }
+                    })),
+            )
+            .child(
+                Label::new(self.t(
+                    "The interface updates immediately and the choice is saved in settings",
+                    "Интерфейс переключится сразу, выбор сохраняется в настройках",
+                ))
+                .text_xs()
+                .text_color(muted),
             )
     }
 
@@ -256,27 +341,33 @@ impl ZapretHub {
             .w_full()
             .gap_2()
             .child(
-                Label::new("Closing the window keeps zapret-hub running in the system tray")
-                    .text_sm()
-                    .text_color(muted),
+                Label::new(self.t(
+                    "Closing the window keeps zapret-hub running in the system tray",
+                    "При закрытии окна zapret-hub остаётся работать в системном трее",
+                ))
+                .text_sm()
+                .text_color(muted),
             )
             .child(
                 Switch::new("close-to-tray")
                     .checked(self.close_to_tray)
-                    .label("Close to tray")
+                    .label(self.t("Close to tray", "Сворачивать в трей"))
                     .on_change(cx.listener(|this, checked: &bool, _, cx| {
                         this.set_close_to_tray(*checked, cx)
                     })),
             )
             .children(self.tray_available.load(Ordering::Relaxed).then(|| {
-                Label::new("System tray is available")
+                Label::new(self.t("System tray is available", "Системный трей доступен"))
                     .text_xs()
                     .text_color(cx.theme().success)
             }))
             .children((!self.tray_available.load(Ordering::Relaxed)).then(|| {
-                Label::new("System tray is not available; the window will close normally")
-                    .text_xs()
-                    .text_color(cx.theme().danger)
+                Label::new(self.t(
+                    "System tray is not available; the window will close normally",
+                    "Системный трей недоступен; окно будет закрываться обычным образом",
+                ))
+                .text_xs()
+                .text_color(cx.theme().danger)
             }))
     }
 
@@ -290,16 +381,23 @@ impl ZapretHub {
                 div()
                     .v_flex()
                     .gap_2()
-                    .child(Label::new("Application").text_sm().font_medium())
                     .child(
-                        Label::new("Launch zapret-hub automatically when you sign in")
+                        Label::new(self.t("Application", "Приложение"))
                             .text_sm()
-                            .text_color(muted),
+                            .font_medium(),
+                    )
+                    .child(
+                        Label::new(self.t(
+                            "Launch zapret-hub automatically when you sign in",
+                            "Запускать zapret-hub автоматически при входе в систему",
+                        ))
+                        .text_sm()
+                        .text_color(muted),
                     )
                     .child(
                         Switch::new("autostart")
                             .checked(self.autostart)
-                            .label("Start with the system")
+                            .label(self.t("Start with the system", "Запускать с системой"))
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                 this.set_autostart(*checked, cx)
                             })),
@@ -312,16 +410,26 @@ impl ZapretHub {
                     .pt_3()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(Label::new("Telegram proxy").text_sm().font_medium())
                     .child(
-                        Label::new("Start the bundled Telegram proxy together with zapret-hub")
+                        Label::new(self.t("Telegram proxy", "Telegram-прокси"))
                             .text_sm()
-                            .text_color(muted),
+                            .font_medium(),
+                    )
+                    .child(
+                        Label::new(self.t(
+                            "Start the bundled Telegram proxy together with zapret-hub",
+                            "Запускать встроенный Telegram-прокси вместе с zapret-hub",
+                        ))
+                        .text_sm()
+                        .text_color(muted),
                     )
                     .child(
                         Switch::new("tg-autostart")
                             .checked(self.tg_autostart)
-                            .label("Start Telegram proxy on launch")
+                            .label(self.t(
+                                "Start Telegram proxy on launch",
+                                "Запускать Telegram-прокси при старте",
+                            ))
                             .disabled(!self.autostart)
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                 this.set_tg_autostart(*checked, cx)
@@ -329,9 +437,15 @@ impl ZapretHub {
                     )
                     .child(
                         Label::new(if self.autostart {
-                            "The proxy starts together with zapret-hub at login"
+                            self.t(
+                                "The proxy starts together with zapret-hub at login",
+                                "Прокси запускается вместе с zapret-hub при входе в систему",
+                            )
                         } else {
-                            "Requires Start with the system: enable app autostart first"
+                            self.t(
+                                "Requires Start with the system: enable app autostart first",
+                                "Требуется «Запускать с системой»: сначала включите автозапуск приложения",
+                            )
                         })
                         .text_xs()
                         .text_color(if self.autostart {
@@ -353,14 +467,30 @@ impl ZapretHub {
             .gap_2()
             .child(
                 Label::new(if installed {
-                    "Installed layout; the service reads these folders"
+                    self.t(
+                        "Installed layout; the service reads these folders",
+                        "Установленная раскладка; служба читает эти папки",
+                    )
                 } else {
-                    "Loaded bundle; Install service copies it to the persistent location"
+                    self.t(
+                        "Loaded bundle; Install service copies it to the persistent location",
+                        "Загруженный пакет; установка службы скопирует его в постоянную папку",
+                    )
                 })
                 .text_xs()
                 .text_color(cx.theme().muted_foreground),
             )
-            .child(self.folder_row("open-engine-folder", "Engine", engine_dir, cx))
-            .child(self.folder_row("open-strategies-folder", "Strategies", strategy_dir, cx))
+            .child(self.folder_row(
+                "open-engine-folder",
+                self.t("Engine", "Движок"),
+                engine_dir,
+                cx,
+            ))
+            .child(self.folder_row(
+                "open-strategies-folder",
+                self.t("Strategies", "Стратегии"),
+                strategy_dir,
+                cx,
+            ))
     }
 }

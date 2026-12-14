@@ -6,7 +6,9 @@ impl ZapretHub {
         if !self.install_state.is_complete() {
             self.service_notice = Some(Notice {
                 ok: false,
-                text: "Install zapret2 first".to_string(),
+                text: self
+                    .t("Install zapret2 first", "Сначала установите zapret2")
+                    .to_string(),
             });
             cx.notify();
             return;
@@ -17,7 +19,7 @@ impl ZapretHub {
         self.service_busy = true;
         self.service_notice = Some(Notice {
             ok: true,
-            text: format!("{} {}…", action.label(), self.engine.service),
+            text: format!("{} {}…", action.label(self.language), self.engine.service),
         });
         cx.notify();
 
@@ -32,9 +34,10 @@ impl ZapretHub {
             this.update(cx, |view, cx| {
                 view.service_busy = false;
                 view.status = status;
+                let language = view.language;
                 view.service_notice = Some(Notice {
                     ok: outcome.success,
-                    text: outcome.summary(),
+                    text: outcome.summary(language),
                 });
                 view.sync_tray();
                 cx.notify();
@@ -57,7 +60,9 @@ impl ZapretHub {
         }
         self.check_notice = Some(Notice {
             ok: true,
-            text: "Running target checks…".to_string(),
+            text: self
+                .t("Running target checks…", "Выполняется проверка целей…")
+                .to_string(),
         });
         cx.notify();
 
@@ -76,9 +81,12 @@ impl ZapretHub {
             this.update(cx, |view, cx| {
                 view.check_busy = false;
                 view.check_rows = rows;
+                let language = view.language;
                 view.check_notice = Some(Notice {
                     ok: true,
-                    text: "Target checks complete".to_string(),
+                    text: language
+                        .pick("Target checks complete", "Проверка целей завершена")
+                        .to_string(),
                 });
                 cx.notify();
             })
@@ -136,7 +144,7 @@ impl ZapretHub {
                             .v_flex()
                             .gap_1()
                             .child(
-                                Label::new("Kernel traffic")
+                                Label::new(self.t("Kernel traffic", "Трафик ядра"))
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground),
                             )
@@ -152,7 +160,7 @@ impl ZapretHub {
                                             .font_family(self.mono(cx)),
                                     )
                                     .child(
-                                        Label::new("all interfaces")
+                                        Label::new(self.t("all interfaces", "все интерфейсы"))
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground),
                                     ),
@@ -171,15 +179,17 @@ impl ZapretHub {
                                     .child(self.dot(cx))
                                     .child(Label::new(self.engine.name.clone()).text_sm())
                                     .child(
-                                        Label::new(self.status.state_label())
+                                        Label::new(self.status.state_label(self.language))
                                             .text_sm()
                                             .text_color(cx.theme().muted_foreground),
                                     ),
                             )
                             .child(
-                                Label::new(self.status.pid_label(&self.engine.process))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
+                                Label::new(
+                                    self.status.pid_label(&self.engine.process, self.language),
+                                )
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
                             ),
                     ),
             )
@@ -208,20 +218,31 @@ impl ZapretHub {
                             .items_center()
                             .gap_4()
                             .child(
-                                Label::new(format!("Down {}", format_rate(latest.rx_per_sec)))
-                                    .text_xs()
-                                    .font_family(self.mono(cx)),
+                                Label::new(format!(
+                                    "{} {}",
+                                    self.t("Down", "Входящий"),
+                                    format_rate(latest.rx_per_sec)
+                                ))
+                                .text_xs()
+                                .font_family(self.mono(cx)),
                             )
                             .child(
-                                Label::new(format!("Up {}", format_rate(latest.tx_per_sec)))
-                                    .text_xs()
-                                    .font_family(self.mono(cx)),
+                                Label::new(format!(
+                                    "{} {}",
+                                    self.t("Up", "Исходящий"),
+                                    format_rate(latest.tx_per_sec)
+                                ))
+                                .text_xs()
+                                .font_family(self.mono(cx)),
                             ),
                     )
                     .child(
-                        Label::new(format!("last {} min", window_secs / 60))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
+                        Label::new(match self.language {
+                            Language::English => format!("last {} min", window_secs / 60),
+                            Language::Russian => format!("последние {} мин", window_secs / 60),
+                        })
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
                     ),
             )
             .into_any_element()
@@ -240,10 +261,13 @@ impl ZapretHub {
         self.engine_download_busy = true;
         self.engine_download_notice = Some(Notice {
             ok: true,
-            text: "Downloading the engine bundle…".to_string(),
+            text: self
+                .t("Downloading the engine bundle…", "Загрузка пакета движка…")
+                .to_string(),
         });
         cx.notify();
 
+        let language = self.language;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -255,9 +279,14 @@ impl ZapretHub {
                     )?;
                     let engine = Engine::discover();
                     if !engine.root.join("engine.conf").is_file() {
-                        return Err(
-                            "the downloaded bundle has no engine for this platform".to_string()
-                        );
+                        return Err(match language {
+                            Language::English => {
+                                "the downloaded bundle has no engine for this platform".to_string()
+                            }
+                            Language::Russian => {
+                                "в загруженном пакете нет движка для этой платформы".to_string()
+                            }
+                        });
                     }
                     Ok::<Engine, String>(engine)
                 })
@@ -267,9 +296,15 @@ impl ZapretHub {
                 match result {
                     Ok(engine) => {
                         view.apply_engine(engine);
+                        let language = view.language;
                         view.engine_download_notice = Some(Notice {
                             ok: true,
-                            text: "Engine, strategies and Telegram proxy downloaded".to_string(),
+                            text: language
+                                .pick(
+                                    "Engine, strategies and Telegram proxy downloaded",
+                                    "Движок, стратегии и Telegram-прокси загружены",
+                                )
+                                .to_string(),
                         });
                     }
                     Err(err) => {
@@ -321,7 +356,12 @@ impl ZapretHub {
         if tg_proxy_binary(self.engine.platform, &self.tg_bundle).is_some() {
             self.tg_notice = Some(Notice {
                 ok: true,
-                text: "Bundled Telegram proxy is ready".to_string(),
+                text: self
+                    .t(
+                        "Bundled Telegram proxy is ready",
+                        "Встроенный Telegram-прокси готов",
+                    )
+                    .to_string(),
             });
         }
         self.sync_tray();
@@ -359,14 +399,22 @@ impl ZapretHub {
                             .min_w_0()
                             .gap_1()
                             .child(
-                                Label::new("Engine files are not downloaded")
-                                    .text_lg()
-                                    .font_medium(),
+                                Label::new(self.t(
+                                    "Engine files are not downloaded",
+                                    "Файлы движка не загружены",
+                                ))
+                                .text_lg()
+                                .font_medium(),
                             )
                             .child(
-                                Label::new(format!(
-                                    "Download the DPI engine, strategies and Telegram proxy from GitHub. Files are unpacked into {target}; no folders are required next to the executable."
-                                ))
+                                Label::new(match self.language {
+                                    Language::English => format!(
+                                        "Download the DPI engine, strategies and Telegram proxy from GitHub. Files are unpacked into {target}; no folders are required next to the executable."
+                                    ),
+                                    Language::Russian => format!(
+                                        "Загрузите движок обхода DPI, стратегии и Telegram-прокси с GitHub. Файлы распакуются в {target}; рядом с исполняемым файлом папки не нужны."
+                                    ),
+                                })
                                 .text_sm()
                                 .text_color(muted),
                             ),
@@ -384,9 +432,9 @@ impl ZapretHub {
                             .child(
                                 Button::new("download-engine")
                                     .label(if self.engine_download_busy {
-                                        "Downloading…"
+                                        self.t("Downloading…", "Загрузка…")
                                     } else {
-                                        "Download engine"
+                                        self.t("Download engine", "Загрузить движок")
                                     })
                                     .primary()
                                     .disabled(self.engine_download_busy)
@@ -417,9 +465,11 @@ impl ZapretHub {
         self.install_notice = Some(Notice {
             ok: true,
             text: if engine.platform == Platform::Windows {
-                "Installing the zapret service…".to_string()
+                self.t("Installing the zapret service…", "Установка службы zapret…")
+                    .to_string()
             } else {
-                "Installing zapret2…".to_string()
+                self.t("Installing zapret2…", "Установка zapret2…")
+                    .to_string()
             },
         });
         cx.notify();
@@ -445,12 +495,23 @@ impl ZapretHub {
                 match result {
                     Ok(_) => {
                         view.status = ZapretStatus::read(&view.engine);
+                        let language = view.language;
                         view.install_notice = Some(Notice {
                             ok: true,
                             text: if view.engine.platform == Platform::Windows {
-                                "zapret service installed and started".to_string()
+                                language
+                                    .pick(
+                                        "zapret service installed and started",
+                                        "Служба zapret установлена и запущена",
+                                    )
+                                    .to_string()
                             } else {
-                                "zapret2 installed and started".to_string()
+                                language
+                                    .pick(
+                                        "zapret2 installed and started",
+                                        "zapret2 установлен и запущен",
+                                    )
+                                    .to_string()
                             },
                         });
                     }
@@ -475,36 +536,63 @@ impl ZapretHub {
         let danger = cx.theme().danger;
         let windows = self.engine.platform == Platform::Windows;
         let base = system_base_dir(&self.engine).display().to_string();
-        let install_text = if windows {
-            format!(
+        let install_text = match (windows, self.language) {
+            (true, Language::English) => format!(
                 "The {} service will be created with the default preset and started. Engine files are copied to {}.",
                 self.engine.service,
                 windows_install_root().display()
-            )
-        } else {
-            format!(
+            ),
+            (true, Language::Russian) => format!(
+                "Служба {} будет создана со стратегией по умолчанию и запущена. Файлы движка копируются в {}.",
+                self.engine.service,
+                windows_install_root().display()
+            ),
+            (false, Language::English) => format!(
                 "The bundled engine will be copied to {base}, and {} will be enabled and started.",
                 self.engine.service
-            )
+            ),
+            (false, Language::Russian) => format!(
+                "Встроенный движок будет скопирован в {base}, а служба {} включена и запущена.",
+                self.engine.service
+            ),
         };
-        let privilege_hint = if windows {
-            "Service control asks for administrator rights through UAC."
-        } else {
-            "Requires root access via sudo -n or pkexec."
+        let privilege_hint = match (windows, self.language) {
+            (true, Language::English) => {
+                "Service control asks for administrator rights through UAC."
+            }
+            (true, Language::Russian) => {
+                "Управление службой запросит права администратора через UAC."
+            }
+            (false, Language::English) => "Requires root access via sudo -n or pkexec.",
+            (false, Language::Russian) => "Требуются права root через sudo -n или pkexec.",
         };
         let title = if self.install_state.is_complete() {
-            "zapret2 installation failed"
+            self.t(
+                "zapret2 installation failed",
+                "Установка zapret2 не удалась",
+            )
         } else if windows {
-            "zapret service is not installed"
+            self.t(
+                "zapret service is not installed",
+                "Служба zapret не установлена",
+            )
         } else {
-            "zapret2 is not installed"
+            self.t("zapret2 is not installed", "zapret2 не установлен")
         };
         let (binary_label, config_label, unit_label) = if windows {
-            ("winws2.exe", "strategy record", "WinDivert")
+            (
+                "winws2.exe",
+                self.t("strategy record", "запись стратегии"),
+                "WinDivert",
+            )
         } else {
-            ("nfqws2", "config", "systemd unit")
+            (
+                "nfqws2",
+                self.t("config", "конфиг"),
+                self.t("systemd unit", "служба systemd"),
+            )
         };
-        let chip = |id: &'static str, label: &'static str, present: bool| {
+        let chip = |id: &'static str, label: &str, present: bool| {
             div()
                 .id(format!("install-chip-{id}"))
                 .h_flex()
@@ -554,13 +642,13 @@ impl ZapretHub {
                             .child(
                                 Button::new("install-zapret2")
                                     .label(if self.install_busy {
-                                        "Installing…"
+                                        self.t("Installing…", "Установка…")
                                     } else if self.install_state.is_complete() {
-                                        "Retry installation"
+                                        self.t("Retry installation", "Повторить установку")
                                     } else if windows {
-                                        "Install service"
+                                        self.t("Install service", "Установить службу")
                                     } else {
-                                        "Install zapret2"
+                                        self.t("Install zapret2", "Установить zapret2")
                                     })
                                     .primary()
                                     .disabled(self.install_busy)
@@ -650,16 +738,25 @@ impl ZapretHub {
                             .gap_3()
                             .child(self.dot(cx))
                             .child(
-                                Label::new(format!("{} service", self.engine.name))
-                                    .text_sm()
-                                    .font_medium(),
+                                Label::new(match self.language {
+                                    Language::English => {
+                                        format!("{} service", self.engine.name)
+                                    }
+                                    Language::Russian => {
+                                        format!("Служба {}", self.engine.name)
+                                    }
+                                })
+                                .text_sm()
+                                .font_medium(),
                             )
                             .child(
-                                Label::new(self.status.pid_label(&self.engine.process))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .whitespace_nowrap()
-                                    .text_ellipsis(),
+                                Label::new(
+                                    self.status.pid_label(&self.engine.process, self.language),
+                                )
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
                             ),
                     )
                     .child(
@@ -670,7 +767,7 @@ impl ZapretHub {
                             .gap_2()
                             .children(ServiceAction::ALL.into_iter().map(|action| {
                                 let button = Button::new(action.id())
-                                    .label(action.label())
+                                    .label(action.label(self.language))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.run_service_action(action, cx)
                                     }));
@@ -720,17 +817,29 @@ impl ZapretHub {
                         div()
                             .v_flex()
                             .gap_1()
-                            .child(Label::new("Target checks").text_sm().font_medium())
                             .child(
-                                Label::new("HTTP, TLS and ping probes against the active engine")
-                                    .text_xs()
-                                    .text_color(muted),
+                                Label::new(self.t("Target checks", "Проверка целей"))
+                                    .text_sm()
+                                    .font_medium(),
                             )
                             .child(
-                                Label::new(format!(
-                                    "Active strategy: {}",
-                                    self.active_strategy_label()
+                                Label::new(self.t(
+                                    "HTTP, TLS and ping probes against the active engine",
+                                    "Проверки HTTP, TLS и ping через активный движок",
                                 ))
+                                .text_xs()
+                                .text_color(muted),
+                            )
+                            .child(
+                                Label::new(match self.language {
+                                    Language::English => {
+                                        format!("Active strategy: {}", self.active_strategy_label())
+                                    }
+                                    Language::Russian => format!(
+                                        "Активная стратегия: {}",
+                                        self.active_strategy_label()
+                                    ),
+                                })
                                 .text_xs()
                                 .text_color(muted),
                             ),
@@ -745,9 +854,9 @@ impl ZapretHub {
                             .child(
                                 Button::new("run-target-check")
                                     .label(if self.check_busy {
-                                        "Checking…"
+                                        self.t("Checking…", "Проверка…")
                                     } else {
-                                        "Run check"
+                                        self.t("Run check", "Запустить проверку")
                                     })
                                     .loading(self.check_busy)
                                     .disabled(self.check_busy)
@@ -762,9 +871,14 @@ impl ZapretHub {
                     .text_color(if notice.ok { muted } else { cx.theme().danger })
             }))
             .child(
-                Label::new(format!(
-                    "{count} targets · checks the strategy that the service is running now"
-                ))
+                Label::new(match self.language {
+                    Language::English => format!(
+                        "{count} targets · checks the strategy that the service is running now"
+                    ),
+                    Language::Russian => format!(
+                        "Целей: {count} · проверяется стратегия, которая сейчас запущена службой"
+                    ),
+                })
                 .text_xs()
                 .text_color(muted),
             )
@@ -778,10 +892,11 @@ impl ZapretHub {
                     .border_color(cx.theme().border)
                     .pb_2()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new("Target").text_xs().text_color(muted)),
+                        div().flex_1().min_w_0().child(
+                            Label::new(self.t("Target", "Цель"))
+                                .text_xs()
+                                .text_color(muted),
+                        ),
                     )
                     .child(
                         div()
@@ -799,9 +914,11 @@ impl ZapretHub {
                             .child(Label::new("TLS1.3").text_xs().text_color(muted)),
                     )
                     .child(
-                        div()
-                            .w(px(70.))
-                            .child(Label::new("Ping").text_xs().text_color(muted)),
+                        div().w(px(70.)).child(
+                            Label::new(self.t("Ping", "Ping"))
+                                .text_xs()
+                                .text_color(muted),
+                        ),
                     ),
             )
             .child(
@@ -853,8 +970,12 @@ impl ZapretHub {
 
     pub(crate) fn ping_cell(&self, ping: Option<PingStatus>, cx: &Context<Self>) -> Div {
         let (text, color) = match ping {
-            Some(status @ PingStatus::Replied(_)) => (status.label(), cx.theme().muted_foreground),
-            Some(PingStatus::Timeout) => ("timeout".to_string(), cx.theme().danger),
+            Some(status @ PingStatus::Replied(_)) => {
+                (status.label(self.language), cx.theme().muted_foreground)
+            }
+            Some(PingStatus::Timeout) => {
+                (self.t("timeout", "таймаут").to_string(), cx.theme().danger)
+            }
             None => ("—".to_string(), cx.theme().muted_foreground),
         };
 
@@ -884,11 +1005,21 @@ impl ZapretHub {
                     .justify_between()
                     .gap_6()
                     .child(
-                        self.field("Strategy", &self.active_strategy_label(), cx)
-                            .flex_1()
-                            .min_w_0(),
+                        self.field(
+                            "strategy",
+                            self.t("Strategy", "Стратегия"),
+                            &self.active_strategy_label(),
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
                     )
-                    .child(self.field("Last check", &self.status.checked_at_label(), cx)),
+                    .child(self.field(
+                        "last-check",
+                        self.t("Last check", "Последняя проверка"),
+                        &self.status.checked_at_label(),
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -897,14 +1028,24 @@ impl ZapretHub {
                     .items_center()
                     .gap_8()
                     .child(
-                        self.field("Version", &short_version(&self.status.version), cx)
-                            .flex_1()
-                            .min_w_0(),
+                        self.field(
+                            "version",
+                            self.t("Version", "Версия"),
+                            &short_version(&self.status.version_label(self.language)),
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
                     )
                     .child(
-                        self.field("Config", &self.status.config, cx)
-                            .flex_1()
-                            .min_w_0(),
+                        self.field(
+                            "config",
+                            self.t("Config", "Конфиг"),
+                            &self.status.config,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
                     ),
             )
             .children(downloaded.then(|| {
@@ -918,9 +1059,9 @@ impl ZapretHub {
                     .child(
                         Button::new("redownload-engine")
                             .label(if self.engine_download_busy {
-                                "Downloading…"
+                                self.t("Downloading…", "Загрузка…")
                             } else {
-                                "Re-download engine"
+                                self.t("Re-download engine", "Перекачать движок")
                             })
                             .small()
                             .ghost()

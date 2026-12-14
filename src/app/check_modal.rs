@@ -59,17 +59,27 @@ impl ZapretHub {
                                     .min_w_0()
                                     .gap_1()
                                     .child(
-                                        Label::new(format!("Check: {name}"))
-                                            .text_sm()
-                                            .font_medium()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis(),
+                                        Label::new(match self.language {
+                                            Language::English => format!("Check: {name}"),
+                                            Language::Russian => format!("Проверка: {name}"),
+                                        })
+                                        .text_sm()
+                                        .font_medium()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis(),
                                     )
                                     .child(
                                         Label::new(if total == 0 {
-                                            "no probes ran".to_string()
+                                            self.no_probes_text()
                                         } else {
-                                            format!("{ok}/{total} probes OK")
+                                            match self.language {
+                                                Language::English => {
+                                                    format!("{ok}/{total} probes OK")
+                                                }
+                                                Language::Russian => {
+                                                    format!("успешно {ok}/{total}")
+                                                }
+                                            }
                                         })
                                         .text_xs()
                                         .text_color(
@@ -97,20 +107,25 @@ impl ZapretHub {
                             .border_color(cx.theme().border)
                             .pb_1()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Label::new("Target").text_xs().text_color(muted)),
+                                div().flex_1().min_w_0().child(
+                                    Label::new(self.t("Target", "Цель"))
+                                        .text_xs()
+                                        .text_color(muted),
+                                ),
                             )
                             .child(
-                                div()
-                                    .w(px(80.))
-                                    .child(Label::new("Probe").text_xs().text_color(muted)),
+                                div().w(px(80.)).child(
+                                    Label::new(self.t("Probe", "Проверка"))
+                                        .text_xs()
+                                        .text_color(muted),
+                                ),
                             )
                             .child(
-                                div()
-                                    .w(px(58.))
-                                    .child(Label::new("Result").text_xs().text_color(muted)),
+                                div().w(px(58.)).child(
+                                    Label::new(self.t("Result", "Результат"))
+                                        .text_xs()
+                                        .text_color(muted),
+                                ),
                             ),
                     )
                     .child(
@@ -181,7 +196,7 @@ impl ZapretHub {
                                     .children(self.apply_busy.then(|| Spinner::new().small()))
                                     .child(
                                         Button::new("check-modal-cancel")
-                                            .label("Cancel")
+                                            .label(self.t("Cancel", "Отмена"))
                                             .small()
                                             .ghost()
                                             .disabled(self.apply_busy)
@@ -192,9 +207,12 @@ impl ZapretHub {
                                     .child(
                                         Button::new("check-modal-apply")
                                             .label(if self.apply_busy {
-                                                "Applying…"
+                                                self.t("Applying…", "Применение…")
                                             } else {
-                                                "Switch to strategy"
+                                                self.t(
+                                                    "Switch to strategy",
+                                                    "Переключиться на стратегию",
+                                                )
                                             })
                                             .small()
                                             .primary()

@@ -245,12 +245,12 @@ pub enum PingStatus {
 
 impl PingStatus {
     /// Short label used in the results table.
-    pub fn label(self) -> String {
+    pub fn label(self, language: Language) -> String {
         match self {
             Self::Replied(Some(ms)) if ms < 10.0 => format!("{ms:.1} ms"),
             Self::Replied(Some(ms)) => format!("{ms:.0} ms"),
-            Self::Replied(None) => "reply".to_string(),
-            Self::Timeout => "timeout".to_string(),
+            Self::Replied(None) => language.pick("reply", "ответ").to_string(),
+            Self::Timeout => language.pick("timeout", "таймаут").to_string(),
         }
     }
 }

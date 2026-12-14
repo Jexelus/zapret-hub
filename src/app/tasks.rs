@@ -59,6 +59,7 @@ pub(crate) fn run_sandbox_streaming(
     strategies: Vec<Strategy>,
     targets: Vec<CheckTarget>,
     events: async_channel::Sender<SandboxEvent>,
+    language: Language,
 ) {
     let probes_per_strategy = targets
         .iter()
@@ -72,9 +73,23 @@ pub(crate) fn run_sandbox_streaming(
         * CheckProtocol::ALL.len();
 
     let result = if engine.platform == Platform::Windows {
-        run_windows_check_streaming(&engine, &strategies, &targets, probes_per_strategy, &events)
+        run_windows_check_streaming(
+            &engine,
+            &strategies,
+            &targets,
+            probes_per_strategy,
+            &events,
+            language,
+        )
     } else {
-        run_linux_check_streaming(&engine, &strategies, &targets, probes_per_strategy, &events)
+        run_linux_check_streaming(
+            &engine,
+            &strategies,
+            &targets,
+            probes_per_strategy,
+            &events,
+            language,
+        )
     };
     if let Err(err) = result {
         let _ = events.send_blocking(SandboxEvent::Failed(err));
@@ -88,10 +103,14 @@ fn run_linux_check_streaming(
     targets: &[CheckTarget],
     probes_per_strategy: usize,
     events: &async_channel::Sender<SandboxEvent>,
+    language: Language,
 ) -> Result<(), String> {
     let script = engine.check_dir().join("run-strategy.sh");
     if !script.is_file() {
-        return Err(format!("check script not found: {}", script.display()));
+        return Err(match language {
+            Language::English => format!("check script not found: {}", script.display()),
+            Language::Russian => format!("скрипт проверки не найден: {}", script.display()),
+        });
     }
 
     let dir = temp_work_dir("zapret-hub-check");
@@ -117,7 +136,7 @@ fn run_linux_check_streaming(
         binary.as_str(),
         timeout.as_str(),
     ];
-    let result = stream_linux_privileged(&base, events);
+    let result = stream_linux_privileged(&base, events, language);
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
@@ -133,6 +152,7 @@ struct StreamOutcome {
 fn stream_linux_privileged(
     base: &[&str],
     events: &async_channel::Sender<SandboxEvent>,
+    language: Language,
 ) -> Result<(), String> {
     let mut sudo_args = Vec::with_capacity(base.len() + 1);
     sudo_args.push("-n");
@@ -140,20 +160,26 @@ fn stream_linux_privileged(
 
     let first = match stream_process("sudo", &sudo_args, events) {
         Ok(outcome) => outcome,
-        Err(_) => return stream_process("pkexec", base, events).and_then(check_stream),
+        Err(_) => {
+            return stream_process("pkexec", base, events)
+                .and_then(|outcome| check_stream(outcome, language));
+        }
     };
     if first.success || first.saw_lines {
-        return check_stream(first);
+        return check_stream(first, language);
     }
-    stream_process("pkexec", base, events).and_then(check_stream)
+    stream_process("pkexec", base, events).and_then(|outcome| check_stream(outcome, language))
 }
 
-fn check_stream(outcome: StreamOutcome) -> Result<(), String> {
+fn check_stream(outcome: StreamOutcome, language: Language) -> Result<(), String> {
     if outcome.success || outcome.saw_lines {
         Ok(())
     } else {
-        let message =
-            last_line(&outcome.stderr).unwrap_or_else(|| "isolated check failed".to_string());
+        let message = last_line(&outcome.stderr).unwrap_or_else(|| {
+            language
+                .pick("isolated check failed", "изолированная проверка не удалась")
+                .to_string()
+        });
         Err(explain_failure(&message))
     }
 }
@@ -184,10 +210,14 @@ fn run_windows_check_streaming(
     targets: &[CheckTarget],
     probes_per_strategy: usize,
     events: &async_channel::Sender<SandboxEvent>,
+    language: Language,
 ) -> Result<(), String> {
     let script = engine.check_dir().join("run-strategy.ps1");
     if !script.is_file() {
-        return Err(format!("check script not found: {}", script.display()));
+        return Err(match language {
+            Language::English => format!("check script not found: {}", script.display()),
+            Language::Russian => format!("скрипт проверки не найден: {}", script.display()),
+        });
     }
 
     let dir = temp_work_dir("zapret-hub-check");
@@ -226,9 +256,14 @@ fn run_windows_check_streaming(
         emit_stream_line(&line, events, &mut saw_lines, &mut saw_global);
     }
 
-    let result = worker
-        .join()
-        .map_err(|_| "strategy check thread panicked".to_string())?;
+    let result = worker.join().map_err(|_| {
+        language
+            .pick(
+                "strategy check thread panicked",
+                "поток проверки стратегий аварийно завершился",
+            )
+            .to_string()
+    })?;
     let _ = std::fs::remove_dir_all(&dir);
     match result {
         Ok(lines) => {
@@ -297,6 +332,7 @@ pub(crate) fn last_line(text: &str) -> Option<String> {
 pub(crate) fn apply_strategy_blocking(
     engine: Engine,
     strategy: Strategy,
+    language: Language,
 ) -> Result<String, String> {
     if engine.platform == Platform::Windows {
         return apply_windows_strategy(
@@ -308,7 +344,10 @@ pub(crate) fn apply_strategy_blocking(
 
     let script = engine.check_dir().join("apply-strategy.sh");
     if !script.is_file() {
-        return Err(format!("apply script not found: {}", script.display()));
+        return Err(match language {
+            Language::English => format!("apply script not found: {}", script.display()),
+            Language::Russian => format!("скрипт применения не найден: {}", script.display()),
+        });
     }
 
     let install_root = strategy_install_root(&engine);
@@ -389,6 +428,7 @@ pub(crate) fn run_tg_setup(
     venv: &Path,
     bundle: &Path,
     log: &Arc<Mutex<LogBuffer>>,
+    language: Language,
 ) -> Result<(), String> {
     let use_uv = quiet_command("uv")
         .arg("--version")
@@ -396,9 +436,11 @@ pub(crate) fn run_tg_setup(
         .map(|output| output.status.success())
         .unwrap_or(false);
     for command in tg_proxy_setup_commands(venv, bundle, use_uv) {
-        let (program, args) = command
-            .split_first()
-            .ok_or_else(|| "empty setup command".to_string())?;
+        let (program, args) = command.split_first().ok_or_else(|| {
+            language
+                .pick("empty setup command", "пустая команда установки")
+                .to_string()
+        })?;
         push_log(log, format!("$ {program} {}", args.join(" ")));
         let output = quiet_command(program)
             .args(args)

@@ -9,10 +9,20 @@ fn service_actions_have_stable_verbs_and_labels() {
         ["start", "stop", "restart"]
     );
     assert_eq!(
-        ServiceAction::ALL.map(ServiceAction::past_tense),
+        ServiceAction::ALL.map(|action| action.past_tense(Language::English)),
         ["Started", "Stopped", "Restarted"]
     );
-    assert_eq!(ServiceAction::Start.label(), "Start");
+    assert_eq!(
+        ServiceAction::ALL.map(|action| action.past_tense(Language::Russian)),
+        ["Запущено", "Остановлено", "Перезапущено"]
+    );
+    assert_eq!(ServiceAction::Start.label(Language::English), "Start");
+    assert_eq!(ServiceAction::Start.label(Language::Russian), "Запустить");
+    assert_eq!(ServiceAction::Stop.label(Language::Russian), "Остановить");
+    assert_eq!(
+        ServiceAction::Restart.label(Language::Russian),
+        "Перезапустить"
+    );
     assert_eq!(ServiceAction::Stop.id(), "service-stop");
     assert_eq!(ServiceAction::Restart.id(), "service-restart");
 }
@@ -24,7 +34,8 @@ fn control_service_runs_systemctl_on_the_engine_unit() {
 
     assert!(outcome.success);
     assert_eq!(outcome.service, "zapret2");
-    assert_eq!(outcome.summary(), "Restarted zapret2");
+    assert_eq!(outcome.summary(Language::English), "Restarted zapret2");
+    assert_eq!(outcome.summary(Language::Russian), "Перезапущено zapret2");
     assert_eq!(
         runner.calls.borrow().as_slice(),
         &[(
@@ -40,7 +51,11 @@ fn control_service_uses_the_selected_engine_unit() {
     let outcome = control_service(&runner, &custom_engine(), ServiceAction::Start);
 
     assert_eq!(outcome.service, "custom-service");
-    assert_eq!(outcome.summary(), "Started custom-service");
+    assert_eq!(outcome.summary(Language::English), "Started custom-service");
+    assert_eq!(
+        outcome.summary(Language::Russian),
+        "Запущено custom-service"
+    );
     assert_eq!(
         runner.calls.borrow().as_slice(),
         &[(
@@ -57,8 +72,12 @@ fn control_service_reports_failures_with_a_hint() {
 
     assert!(!outcome.success);
     assert_eq!(
-        outcome.summary(),
+        outcome.summary(Language::English),
         "Cannot stop zapret2: permission denied — authenticate with polkit"
+    );
+    assert_eq!(
+        outcome.summary(Language::Russian),
+        "Не удалось остановить zapret2: доступ запрещён — авторизуйтесь через polkit"
     );
 }
 
@@ -150,7 +169,7 @@ fn windows_control_runs_sc_for_every_step() {
 
     assert!(outcome.success);
     assert_eq!(outcome.service, "zapret");
-    assert_eq!(outcome.summary(), "Restarted zapret");
+    assert_eq!(outcome.summary(Language::English), "Restarted zapret");
     assert_eq!(
         runner.calls.borrow().as_slice(),
         &[
@@ -173,8 +192,12 @@ fn windows_control_reports_the_first_failure() {
 
     assert!(!outcome.success);
     assert_eq!(
-        outcome.summary(),
+        outcome.summary(Language::English),
         "Cannot start zapret: permission denied — run as administrator"
+    );
+    assert_eq!(
+        outcome.summary(Language::Russian),
+        "Не удалось запустить zapret: доступ запрещён — запустите от имени администратора"
     );
 }
 

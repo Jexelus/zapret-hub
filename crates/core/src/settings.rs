@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use crate::prelude::*;
 
 /// Persisted preferences that survive restarts.
@@ -9,6 +10,8 @@ pub struct AppSettings {
     ///
     /// Effective only when the app itself is registered to start at login.
     pub tg_autostart: bool,
+    /// Interface language.
+    pub language: Language,
 }
 
 impl Default for AppSettings {
@@ -16,6 +19,7 @@ impl Default for AppSettings {
         Self {
             close_to_tray: true,
             tg_autostart: false,
+            language: Language::default(),
         }
     }
 }
@@ -36,6 +40,11 @@ impl AppSettings {
             match key.trim() {
                 "close_to_tray" => settings.close_to_tray = enabled,
                 "tg_autostart" => settings.tg_autostart = enabled,
+                "language" => {
+                    if let Some(language) = Language::parse(value) {
+                        settings.language = language;
+                    }
+                }
                 _ => {}
             }
         }
@@ -45,8 +54,10 @@ impl AppSettings {
     /// Serializes the settings file.
     pub fn render(&self) -> String {
         format!(
-            "close_to_tray = {}\ntg_autostart = {}\n",
-            self.close_to_tray, self.tg_autostart
+            "close_to_tray = {}\ntg_autostart = {}\nlanguage = {}\n",
+            self.close_to_tray,
+            self.tg_autostart,
+            self.language.code()
         )
     }
 }
@@ -57,6 +68,8 @@ pub enum SettingsCategory {
     /// Theme and appearance.
     #[default]
     Appearance,
+    /// Interface language.
+    Language,
     /// Window close behavior and the system tray.
     Window,
     /// Application and Telegram proxy autostart.
@@ -67,12 +80,19 @@ pub enum SettingsCategory {
 
 impl SettingsCategory {
     /// All categories, in the order they appear in the UI.
-    pub const ALL: [Self; 4] = [Self::Appearance, Self::Window, Self::Startup, Self::Paths];
+    pub const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Language,
+        Self::Window,
+        Self::Startup,
+        Self::Paths,
+    ];
 
     /// Stable identifier for element ids.
     pub const fn id(self) -> &'static str {
         match self {
             Self::Appearance => "settings-appearance",
+            Self::Language => "settings-language",
             Self::Window => "settings-window",
             Self::Startup => "settings-startup",
             Self::Paths => "settings-paths",
@@ -80,22 +100,33 @@ impl SettingsCategory {
     }
 
     /// Label shown on the category selector.
-    pub const fn label(self) -> &'static str {
+    pub const fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Appearance => "Appearance",
-            Self::Window => "Window",
-            Self::Startup => "Startup",
-            Self::Paths => "Paths",
+            Self::Appearance => language.pick("Appearance", "Оформление"),
+            Self::Language => language.pick("Language", "Язык"),
+            Self::Window => language.pick("Window", "Окно"),
+            Self::Startup => language.pick("Startup", "Автозапуск"),
+            Self::Paths => language.pick("Paths", "Пути"),
         }
     }
 
     /// One-line explanation shown above the category controls.
-    pub const fn description(self) -> &'static str {
+    pub const fn description(self, language: Language) -> &'static str {
         match self {
-            Self::Appearance => "Theme and visual preferences",
-            Self::Window => "Window close behavior and the system tray",
-            Self::Startup => "Launch the app and the Telegram proxy with the system",
-            Self::Paths => "Open the engine and strategy folders",
+            Self::Appearance => language.pick("Theme and visual preferences", "Тема и оформление"),
+            Self::Language => language.pick("Interface language", "Язык интерфейса"),
+            Self::Window => language.pick(
+                "Window close behavior and the system tray",
+                "Поведение окна и системный трей",
+            ),
+            Self::Startup => language.pick(
+                "Launch the app and the Telegram proxy with the system",
+                "Запуск приложения и Telegram-прокси вместе с системой",
+            ),
+            Self::Paths => language.pick(
+                "Open the engine and strategy folders",
+                "Открыть папки движка и стратегий",
+            ),
         }
     }
 }

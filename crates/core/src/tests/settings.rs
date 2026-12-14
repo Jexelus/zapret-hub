@@ -19,18 +19,34 @@ fn settings_roundtrip_and_defaults() {
         "the Telegram autostart flag must default to off"
     );
 
+    assert_eq!(AppSettings::default().language, Language::English);
+    assert_eq!(
+        AppSettings::parse("language = ru\n").language,
+        Language::Russian
+    );
+    assert_eq!(
+        AppSettings::parse("language = EN\n").language,
+        Language::English
+    );
+    assert_eq!(
+        AppSettings::parse("language = klingon\n").language,
+        Language::English,
+        "unknown language values must be ignored"
+    );
+
     let path =
         std::env::temp_dir().join(format!("zapret-hub-settings-test-{}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let settings = AppSettings {
         close_to_tray: false,
         tg_autostart: true,
+        language: Language::Russian,
     };
     write_settings(&path, &settings).unwrap();
     assert_eq!(read_settings(&path), settings);
     assert_eq!(
         settings.render(),
-        "close_to_tray = false\ntg_autostart = true\n"
+        "close_to_tray = false\ntg_autostart = true\nlanguage = ru\n"
     );
     assert_eq!(
         read_settings(&path.with_extension("missing")),
@@ -119,6 +135,7 @@ fn tray_menu_reflects_state_and_actions() {
                 name: "B".into(),
             },
         ],
+        Language::English,
     );
     let menu = build_tray_menu(&state);
     assert!(
@@ -141,15 +158,40 @@ fn tray_menu_reflects_state_and_actions() {
 
     let revision = state.revision;
     let strategies = state.strategies.clone();
-    assert!(state.update(true, Some("b".into()), strategies));
+    assert!(state.update(true, Some("b".into()), strategies, Language::English));
     assert!(state.revision > revision);
     let strategies = state.strategies.clone();
-    assert!(!state.update(true, Some("b".into()), strategies));
+    assert!(!state.update(true, Some("b".into()), strategies, Language::English));
     let menu = build_tray_menu(&state);
     assert!(
         menu.children
             .iter()
             .any(|item| item.label == "Stop zapret2")
+    );
+
+    let revision = state.revision;
+    let strategies = state.strategies.clone();
+    assert!(
+        state.update(true, Some("b".into()), strategies, Language::Russian),
+        "changing the language must bump the revision"
+    );
+    assert!(state.revision > revision);
+    let menu = build_tray_menu(&state);
+    assert!(
+        menu.children
+            .iter()
+            .any(|item| item.label == "Остановить zapret2")
+    );
+    assert!(
+        menu.children
+            .iter()
+            .any(|item| item.label == "zapret2: работает")
+    );
+    assert_eq!(tray_action_for(&menu, 901), Some(TrayAction::Quit));
+    assert!(
+        menu.children
+            .iter()
+            .any(|item| item.label == "Выйти из zapret-hub")
     );
     let strategies = find_tray_item(&menu, 20).unwrap();
     assert!(
@@ -209,20 +251,27 @@ fn settings_categories_have_stable_labels_and_ids() {
         SettingsCategory::ALL.map(SettingsCategory::id),
         [
             "settings-appearance",
+            "settings-language",
             "settings-window",
             "settings-startup",
             "settings-paths"
         ]
     );
     assert_eq!(
-        SettingsCategory::ALL.map(SettingsCategory::label),
-        ["Appearance", "Window", "Startup", "Paths"]
+        SettingsCategory::ALL.map(|category| category.label(Language::English)),
+        ["Appearance", "Language", "Window", "Startup", "Paths"]
     );
-    assert!(
-        SettingsCategory::ALL
-            .iter()
-            .all(|category| !category.description().is_empty())
+    assert_eq!(
+        SettingsCategory::ALL.map(|category| category.label(Language::Russian)),
+        ["Оформление", "Язык", "Окно", "Автозапуск", "Пути"]
     );
+    for language in Language::ALL {
+        assert!(
+            SettingsCategory::ALL
+                .iter()
+                .all(|category| !category.description(language).is_empty())
+        );
+    }
 }
 
 #[test]

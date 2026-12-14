@@ -123,10 +123,15 @@ not downloaded** с кнопкой **Download engine**, а вкладка **Tele
 (`CRYPT_E_REVOCATION_OFFLINE`), загрузка автоматически повторяется без этой
 проверки.
 
-Вкладка **Settings** разделена на категории **Appearance**, **Window**,
-**Startup** и **Paths**. **Appearance** предлагает темы `System`, `Light` и
-`Dark`: приложение стартует в **System** и следует светлой/тёмной теме рабочего
-стола (в том числе изменениям во время работы). **Window** содержит **Close to
+Вкладка **Settings** разделена на категории **Appearance**, **Language**,
+**Window**, **Startup** и **Paths** (в русском интерфейсе — **Оформление**,
+**Язык**, **Окно**, **Автозапуск** и **Пути**). **Language** переключает язык
+интерфейса между **English** и **Русский**: выбор сразу применяется к окну и
+меню трея и сохраняется в `$XDG_CONFIG_HOME/zapret-hub/settings` как
+`language = en` или `language = ru` (по умолчанию — English). **Appearance**
+предлагает темы `System`, `Light` и `Dark`: приложение стартует в **System** и
+следует светлой/тёмной теме рабочего стола (в том числе изменениям во время
+работы). **Window** содержит **Close to
 tray** — закрытие окна оставляет приложение работать в системном трее.
 **Startup** объединяет автозапуск: **Start with the system** (при входе в
 систему: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` на Windows и
@@ -488,7 +493,7 @@ cargo test -p zapret-hub-core
   `platform`/`paths`/`engine`/`manifest`/`runtime`/`engine_bundle`,
   `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme`/`autostart`, `telegram` и `install`; unit-тесты разложены по `tests/` по
+  `tray`/`theme`/`i18n`/`autostart`, `telegram` и `install`; unit-тесты разложены по `tests/` по
   модулям (общие заглушки — в `tests/common.rs`).
 - `engines/` — встроенные DPI-движки, их манифесты, пресеты стратегий, списки и
   цели проверок (по умолчанию `zapret2` и Windows-сборка в

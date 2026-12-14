@@ -47,15 +47,23 @@ impl ZapretHub {
                 let mirrored = mirror_host_list(&self.engine, &path, &content);
                 self.hosts_notice = Some(Notice {
                     ok: mirrored.is_ok(),
-                    text: match mirrored {
-                        Ok(Some(_)) => format!(
+                    text: match (self.language, mirrored) {
+                        (Language::English, Ok(Some(_))) => format!(
                             "Saved {path_label} · restart {} to apply",
                             self.engine.service
                         ),
-                        Ok(None) => format!("Saved {path_label}"),
-                        Err(err) => {
+                        (Language::Russian, Ok(Some(_))) => format!(
+                            "Сохранено: {path_label} · перезапустите {}, чтобы применить",
+                            self.engine.service
+                        ),
+                        (Language::English, Ok(None)) => format!("Saved {path_label}"),
+                        (Language::Russian, Ok(None)) => format!("Сохранено: {path_label}"),
+                        (Language::English, Err(err)) => {
                             format!("Saved {path_label} · installed copy not updated: {err}")
                         }
+                        (Language::Russian, Err(err)) => format!(
+                            "Сохранено: {path_label} · установленная копия не обновлена: {err}"
+                        ),
                     },
                 });
             }
@@ -92,7 +100,12 @@ impl ZapretHub {
                 self.hosts_selected = None;
                 self.hosts_notice = Some(Notice {
                     ok: false,
-                    text: "No host list files found".to_string(),
+                    text: self
+                        .t(
+                            "No host list files found",
+                            "Файлы списков хостов не найдены",
+                        )
+                        .to_string(),
                 });
                 cx.notify();
             }
@@ -123,10 +136,10 @@ impl ZapretHub {
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .child(Label::new("Files").text_sm().font_medium())
+                            .child(Label::new(self.t("Files", "Файлы")).text_sm().font_medium())
                             .child(
                                 Button::new("hosts-refresh")
-                                    .label("Refresh")
+                                    .label(self.t("Refresh", "Обновить"))
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -151,10 +164,16 @@ impl ZapretHub {
                                         .gap_1()
                                         .child(Label::new(file.name.clone()).text_sm())
                                         .child(
-                                            Label::new(format!(
-                                                "{} lines · {} B",
-                                                file.lines, file.bytes
-                                            ))
+                                            Label::new(match self.language {
+                                                Language::English => format!(
+                                                    "{} lines · {} B",
+                                                    file.lines, file.bytes
+                                                ),
+                                                Language::Russian => format!(
+                                                    "строк: {} · {} Б",
+                                                    file.lines, file.bytes
+                                                ),
+                                            })
                                             .text_xs()
                                             .text_color(muted),
                                         ),
@@ -171,9 +190,12 @@ impl ZapretHub {
                     ))
                     .children(if self.hosts_files.is_empty() {
                         Some(
-                            Label::new("No *.txt files in the engine list directory")
-                                .text_xs()
-                                .text_color(muted),
+                            Label::new(self.t(
+                                "No *.txt files in the engine list directory",
+                                "В папке списков движка нет файлов *.txt",
+                            ))
+                            .text_xs()
+                            .text_color(muted),
                         )
                     } else {
                         None
@@ -194,11 +216,9 @@ impl ZapretHub {
                             .justify_between()
                             .gap_4()
                             .child(
-                                Label::new(
-                                    selected_name
-                                        .clone()
-                                        .unwrap_or_else(|| "No file selected".to_string()),
-                                )
+                                Label::new(selected_name.clone().unwrap_or_else(|| {
+                                    self.t("No file selected", "Файл не выбран").to_string()
+                                }))
                                 .text_sm()
                                 .font_medium(),
                             )
@@ -208,7 +228,7 @@ impl ZapretHub {
                                     .gap_2()
                                     .child(
                                         Button::new("hosts-reload")
-                                            .label("Reload")
+                                            .label(self.t("Reload", "Перезагрузить"))
                                             .small()
                                             .ghost()
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -217,7 +237,7 @@ impl ZapretHub {
                                     )
                                     .child(
                                         Button::new("hosts-save")
-                                            .label("Save")
+                                            .label(self.t("Save", "Сохранить"))
                                             .secondary()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.save_host_list(cx)
@@ -241,9 +261,12 @@ impl ZapretHub {
                             .flex_1()
                             .min_h_0()
                             .child(
-                                Label::new("Select a list file on the left")
-                                    .text_xs()
-                                    .text_color(muted),
+                                Label::new(self.t(
+                                    "Select a list file on the left",
+                                    "Выберите файл списка слева",
+                                ))
+                                .text_xs()
+                                .text_color(muted),
                             )
                             .into_any_element()
                     }),

@@ -11,7 +11,9 @@ impl ZapretHub {
                 self.tg_external_pid = None;
                 self.tg_notice = Some(Notice {
                     ok: true,
-                    text: "Telegram proxy exited".to_string(),
+                    text: self
+                        .t("Telegram proxy exited", "Telegram-прокси завершился")
+                        .to_string(),
                 });
             }
             return;
@@ -21,9 +23,15 @@ impl ZapretHub {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     self.tg_child = None;
+                    let language = self.language;
                     self.tg_notice = Some(Notice {
                         ok: status.success(),
-                        text: format!("Telegram proxy exited ({status})"),
+                        text: match language {
+                            Language::English => format!("Telegram proxy exited ({status})"),
+                            Language::Russian => {
+                                format!("Telegram-прокси завершился ({status})")
+                            }
+                        },
                     });
                 }
                 Ok(None) => {}
@@ -43,9 +51,15 @@ impl ZapretHub {
             && let Some(pid) = find_tg_proxy(&self.tg_config)
         {
             self.tg_external_pid = Some(pid);
+            let language = self.language;
             self.tg_notice = Some(Notice {
                 ok: true,
-                text: format!("Attached to the running proxy (pid {pid})"),
+                text: match language {
+                    Language::English => format!("Attached to the running proxy (pid {pid})"),
+                    Language::Russian => {
+                        format!("Подключено к запущенному прокси (pid {pid})")
+                    }
+                },
             });
         }
     }
@@ -54,7 +68,7 @@ impl ZapretHub {
         if self.tg_child.is_some() || self.tg_external_pid.is_some() {
             return;
         }
-        if let Err(err) = self.tg_config.validate() {
+        if let Err(err) = self.tg_config.validate_in(self.language) {
             self.tg_notice = Some(Notice {
                 ok: false,
                 text: err,
@@ -70,7 +84,12 @@ impl ZapretHub {
         ) else {
             self.tg_notice = Some(Notice {
                 ok: false,
-                text: "Install the proxy dependencies first".to_string(),
+                text: self
+                    .t(
+                        "Install the proxy dependencies first",
+                        "Сначала установите зависимости прокси",
+                    )
+                    .to_string(),
             });
             cx.notify();
             return;
@@ -105,18 +124,31 @@ impl ZapretHub {
                     spawn_log_reader(stderr, self.tg_log.clone());
                 }
                 self.tg_child = Some(child);
+                let language = self.language;
                 self.tg_notice = Some(Notice {
                     ok: true,
-                    text: format!(
-                        "Telegram proxy started on {}:{}",
-                        self.tg_config.host, self.tg_config.port
-                    ),
+                    text: match language {
+                        Language::English => format!(
+                            "Telegram proxy started on {}:{}",
+                            self.tg_config.host, self.tg_config.port
+                        ),
+                        Language::Russian => format!(
+                            "Telegram-прокси запущен на {}:{}",
+                            self.tg_config.host, self.tg_config.port
+                        ),
+                    },
                 });
             }
             Err(err) => {
+                let language = self.language;
                 self.tg_notice = Some(Notice {
                     ok: false,
-                    text: format!("Cannot start the proxy: {err}"),
+                    text: match language {
+                        Language::English => format!("Cannot start the proxy: {err}"),
+                        Language::Russian => {
+                            format!("Не удалось запустить прокси: {err}")
+                        }
+                    },
                 });
             }
         }
@@ -126,12 +158,20 @@ impl ZapretHub {
     pub(crate) fn stop_tg_proxy(&mut self, cx: &mut Context<Self>) {
         if let Some(pid) = self.tg_external_pid.take() {
             let stopped = terminate_tg_pid(pid);
+            let language = self.language;
             self.tg_notice = Some(Notice {
                 ok: stopped,
                 text: if stopped {
-                    "Telegram proxy stopped".to_string()
+                    language
+                        .pick("Telegram proxy stopped", "Telegram-прокси остановлен")
+                        .to_string()
                 } else {
-                    format!("Cannot stop the proxy (pid {pid})")
+                    match language {
+                        Language::English => format!("Cannot stop the proxy (pid {pid})"),
+                        Language::Russian => {
+                            format!("Не удалось остановить прокси (pid {pid})")
+                        }
+                    }
                 },
             });
             cx.notify();
@@ -142,7 +182,9 @@ impl ZapretHub {
             kill_tg_child(&mut child);
             self.tg_notice = Some(Notice {
                 ok: true,
-                text: "Telegram proxy stopped".to_string(),
+                text: self
+                    .t("Telegram proxy stopped", "Telegram-прокси остановлен")
+                    .to_string(),
             });
         }
         cx.notify();
@@ -166,7 +208,7 @@ impl ZapretHub {
             secret: self.tg_secret.read(cx).value().trim().to_string(),
             fake_tls_domain: self.tg_tls.read(cx).value().trim().to_string(),
         };
-        if let Err(err) = config.validate() {
+        if let Err(err) = config.validate_in(self.language) {
             self.tg_notice = Some(Notice {
                 ok: false,
                 text: err,
@@ -194,7 +236,12 @@ impl ZapretHub {
         } else {
             self.tg_notice = Some(Notice {
                 ok: true,
-                text: "Telegram proxy settings saved".to_string(),
+                text: self
+                    .t(
+                        "Telegram proxy settings saved",
+                        "Настройки Telegram-прокси сохранены",
+                    )
+                    .to_string(),
             });
             cx.notify();
         }
@@ -212,7 +259,9 @@ impl ZapretHub {
         cx.write_to_clipboard(ClipboardItem::new_string(link));
         self.tg_notice = Some(Notice {
             ok: true,
-            text: "Proxy link copied".to_string(),
+            text: self
+                .t("Proxy link copied", "Ссылка на прокси скопирована")
+                .to_string(),
         });
         cx.notify();
     }
@@ -227,13 +276,24 @@ impl ZapretHub {
                 });
                 self.tg_notice = Some(Notice {
                     ok: true,
-                    text: "Opening the link in Telegram…".to_string(),
+                    text: self
+                        .t(
+                            "Opening the link in Telegram…",
+                            "Открытие ссылки в Telegram…",
+                        )
+                        .to_string(),
                 });
             }
             Err(err) => {
+                let language = self.language;
                 self.tg_notice = Some(Notice {
                     ok: false,
-                    text: format!("Cannot open Telegram: {err}"),
+                    text: match language {
+                        Language::English => format!("Cannot open Telegram: {err}"),
+                        Language::Russian => {
+                            format!("Не удалось открыть Telegram: {err}")
+                        }
+                    },
                 });
             }
         }
@@ -247,7 +307,12 @@ impl ZapretHub {
         let Some(venv) = self.tg_venv.clone() else {
             self.tg_notice = Some(Notice {
                 ok: false,
-                text: "No data directory for the Python environment".to_string(),
+                text: self
+                    .t(
+                        "No data directory for the Python environment",
+                        "Нет папки данных для окружения Python",
+                    )
+                    .to_string(),
             });
             cx.notify();
             return;
@@ -259,22 +324,36 @@ impl ZapretHub {
         }
         self.tg_notice = Some(Notice {
             ok: true,
-            text: "Installing Telegram proxy dependencies…".to_string(),
+            text: self
+                .t(
+                    "Installing Telegram proxy dependencies…",
+                    "Установка зависимостей Telegram-прокси…",
+                )
+                .to_string(),
         });
         cx.notify();
 
         let log = self.tg_log.clone();
+        let language = self.language;
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { run_tg_setup(&venv, &bundle, &log) })
+                .background_spawn(async move { run_tg_setup(&venv, &bundle, &log, language) })
                 .await;
             this.update(cx, |view, cx| {
                 view.tg_setup_busy = false;
                 view.tg_notice = Some(match result {
-                    Ok(()) => Notice {
-                        ok: true,
-                        text: "Proxy dependencies installed".to_string(),
-                    },
+                    Ok(()) => {
+                        let language = view.language;
+                        Notice {
+                            ok: true,
+                            text: language
+                                .pick(
+                                    "Proxy dependencies installed",
+                                    "Зависимости прокси установлены",
+                                )
+                                .to_string(),
+                        }
+                    }
                     Err(err) => Notice {
                         ok: false,
                         text: err,
@@ -309,7 +388,7 @@ impl ZapretHub {
             .tg_venv
             .as_ref()
             .map(|venv| venv.display().to_string())
-            .unwrap_or_else(|| "unavailable".to_string());
+            .unwrap_or_else(|| self.t("unavailable", "недоступно").to_string());
         let log_lines: Vec<String> = self
             .tg_log
             .lock()
@@ -366,20 +445,32 @@ impl ZapretHub {
                                                             }),
                                                     )
                                                     .child(
-                                                        Label::new("Telegram proxy")
-                                                            .text_sm()
-                                                            .font_medium(),
+                                                        Label::new(self.t(
+                                                            "Telegram proxy",
+                                                            "Telegram-прокси",
+                                                        ))
+                                                        .text_sm()
+                                                        .font_medium(),
                                                     )
                                                     .child(
                                                         Label::new(if running {
-                                                            format!(
-                                                                "running on {}:{} · pid {}",
-                                                                self.tg_config.host,
-                                                                self.tg_config.port,
-                                                                pid.unwrap_or_default()
-                                                            )
+                                                            match self.language {
+                                                                Language::English => format!(
+                                                                    "running on {}:{} · pid {}",
+                                                                    self.tg_config.host,
+                                                                    self.tg_config.port,
+                                                                    pid.unwrap_or_default()
+                                                                ),
+                                                                Language::Russian => format!(
+                                                                    "работает на {}:{} · pid {}",
+                                                                    self.tg_config.host,
+                                                                    self.tg_config.port,
+                                                                    pid.unwrap_or_default()
+                                                                ),
+                                                            }
                                                         } else {
-                                                            "stopped".to_string()
+                                                            self.t("stopped", "остановлен")
+                                                                .to_string()
                                                         })
                                                         .text_xs()
                                                         .text_color(muted)
@@ -395,7 +486,7 @@ impl ZapretHub {
                                                     .gap_2()
                                                     .child(
                                                         Button::new("tg-start")
-                                                            .label("Start")
+                                                            .label(self.t("Start", "Запустить"))
                                                             .primary()
                                                             .disabled(running || !ready)
                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -404,7 +495,7 @@ impl ZapretHub {
                                                     )
                                                     .child(
                                                         Button::new("tg-stop")
-                                                            .label("Stop")
+                                                            .label(self.t("Stop", "Остановить"))
                                                             .danger()
                                                             .disabled(!running)
                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -413,7 +504,7 @@ impl ZapretHub {
                                                     )
                                                     .child(
                                                         Button::new("tg-restart")
-                                                            .label("Restart")
+                                                            .label(self.t("Restart", "Перезапустить"))
                                                             .secondary()
                                                             .disabled(!running || !ready)
                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -430,9 +521,10 @@ impl ZapretHub {
                                             .justify_between()
                                             .gap_4()
                                             .child(
-                                                Label::new(
+                                                Label::new(self.t(
                                                     "MTProto WebSocket proxy by Flowseal; works with or without zapret2",
-                                                )
+                                                    "MTProto WebSocket-прокси от Flowseal; работает с zapret2 и без него",
+                                                ))
                                                 .text_xs()
                                                 .text_color(muted),
                                             )
@@ -456,9 +548,15 @@ impl ZapretHub {
                                                                 Button::new("tg-download")
                                                                     .label(
                                                                         if self.engine_download_busy {
-                                                                            "Downloading…"
+                                                                            self.t(
+                                                                                "Downloading…",
+                                                                                "Загрузка…",
+                                                                            )
                                                                         } else {
-                                                                            "Download proxy"
+                                                                            self.t(
+                                                                                "Download proxy",
+                                                                                "Загрузить прокси",
+                                                                            )
                                                                         },
                                                                     )
                                                                     .secondary()
@@ -477,11 +575,20 @@ impl ZapretHub {
                                                                     .then(|| {
                                                                         Button::new("tg-install")
                                                                             .label(if self.tg_setup_busy {
-                                                                                "Installing…"
+                                                                                self.t(
+                                                                                    "Installing…",
+                                                                                    "Установка…",
+                                                                                )
                                                                             } else if ready {
-                                                                                "Reinstall dependencies"
+                                                                                self.t(
+                                                                                    "Reinstall dependencies",
+                                                                                    "Переустановить зависимости",
+                                                                                )
                                                                             } else {
-                                                                                "Install dependencies"
+                                                                                self.t(
+                                                                                    "Install dependencies",
+                                                                                    "Установить зависимости",
+                                                                                )
                                                                             })
                                                                             .ghost()
                                                                             .disabled(self.tg_setup_busy)
@@ -515,11 +622,16 @@ impl ZapretHub {
                                     .border_1()
                                     .border_color(cx.theme().border)
                                     .bg(cx.theme().muted)
-                                    .child(Label::new("Connection").text_sm().font_medium())
                                     .child(
-                                        Label::new(
+                                        Label::new(self.t("Connection", "Подключение"))
+                                            .text_sm()
+                                            .font_medium(),
+                                    )
+                                    .child(
+                                        Label::new(self.t(
                                             "Import the link below or add a proxy in Telegram → Settings → Advanced → Connection type → Proxy",
-                                        )
+                                            "Импортируйте ссылку ниже или добавьте прокси в Telegram → Настройки → Продвинутые настройки → Тип соединения → Прокси",
+                                        ))
                                         .text_xs()
                                         .text_color(muted),
                                     )
@@ -535,7 +647,7 @@ impl ZapretHub {
                                                     .min_w_0()
                                                     .gap_1()
                                                     .child(
-                                                        Label::new("Host")
+                                                        Label::new(self.t("Host", "Хост"))
                                                             .text_xs()
                                                             .text_color(muted),
                                                     )
@@ -548,7 +660,7 @@ impl ZapretHub {
                                                     .flex_shrink_0()
                                                     .gap_1()
                                                     .child(
-                                                        Label::new("Port")
+                                                        Label::new(self.t("Port", "Порт"))
                                                             .text_xs()
                                                             .text_color(muted),
                                                     )
@@ -561,9 +673,12 @@ impl ZapretHub {
                                                     .flex_shrink_0()
                                                     .gap_1()
                                                     .child(
-                                                        Label::new("Fake TLS domain (optional)")
-                                                            .text_xs()
-                                                            .text_color(muted),
+                                                        Label::new(self.t(
+                                                            "Fake TLS domain (optional)",
+                                                            "Домен Fake TLS (необязательно)",
+                                                        ))
+                                                        .text_xs()
+                                                        .text_color(muted),
                                                     )
                                                     .child(Input::new(&self.tg_tls)),
                                             ),
@@ -574,7 +689,7 @@ impl ZapretHub {
                                             .w_full()
                                             .gap_1()
                                             .child(
-                                                Label::new("Secret")
+                                                Label::new(self.t("Secret", "Секрет"))
                                                     .text_xs()
                                                     .text_color(muted),
                                             )
@@ -588,7 +703,7 @@ impl ZapretHub {
                                             .gap_2()
                                             .child(
                                                 Button::new("tg-save")
-                                                    .label("Save")
+                                                    .label(self.t("Save", "Сохранить"))
                                                     .secondary()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.save_tg_config(cx)
@@ -596,7 +711,10 @@ impl ZapretHub {
                                             )
                                             .child(
                                                 Button::new("tg-secret")
-                                                    .label("Regenerate secret")
+                                                    .label(self.t(
+                                                        "Regenerate secret",
+                                                        "Сгенерировать секрет заново",
+                                                    ))
                                                     .ghost()
                                                     .on_click(cx.listener(
                                                         |this, _, window, cx| {
@@ -606,7 +724,10 @@ impl ZapretHub {
                                             )
                                             .child(
                                                 Button::new("tg-copy")
-                                                    .label("Copy link")
+                                                    .label(self.t(
+                                                        "Copy link",
+                                                        "Копировать ссылку",
+                                                    ))
                                                     .ghost()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.copy_tg_link(cx)
@@ -614,7 +735,10 @@ impl ZapretHub {
                                             )
                                             .child(
                                                 Button::new("tg-open")
-                                                    .label("Open in Telegram")
+                                                    .label(self.t(
+                                                        "Open in Telegram",
+                                                        "Открыть в Telegram",
+                                                    ))
                                                     .ghost()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.open_tg_link(cx)
@@ -660,15 +784,32 @@ impl ZapretHub {
                                                     .v_flex()
                                                     .gap_1()
                                                     .child(
-                                                        Label::new("Runtime").text_sm().font_medium(),
+                                                        Label::new(self.t(
+                                                            "Runtime",
+                                                            "Среда выполнения",
+                                                        ))
+                                                        .text_sm()
+                                                        .font_medium(),
                                                     )
                                                     .child(
                                                         Label::new(if binary.is_some() {
-                                                            "Bundled binary".to_string()
+                                                            self.t(
+                                                                "Bundled binary",
+                                                                "Встроенный бинарник",
+                                                            )
+                                                            .to_string()
                                                         } else if ready {
-                                                            "Dependencies installed".to_string()
+                                                            self.t(
+                                                                "Dependencies installed",
+                                                                "Зависимости установлены",
+                                                            )
+                                                            .to_string()
                                                         } else {
-                                                            "Dependencies missing".to_string()
+                                                            self.t(
+                                                                "Dependencies missing",
+                                                                "Зависимости отсутствуют",
+                                                            )
+                                                            .to_string()
                                                         })
                                                         .text_xs()
                                                         .text_color(if ready {
@@ -680,18 +821,42 @@ impl ZapretHub {
                                             )
                                             .child(self.dot(cx)),
                                     )
-                                    .child(self.field("Bundle", &bundle_label, cx))
+                                    .child(self.field(
+                                        "bundle",
+                                        self.t("Bundle", "Пакет"),
+                                        &bundle_label,
+                                        cx,
+                                    ))
                                     .children(binary.is_some().then(|| {
-                                        self.field("Proxy binary", &binary_label, cx)
+                                        self.field(
+                                            "proxy-binary",
+                                            self.t("Proxy binary", "Бинарник прокси"),
+                                            &binary_label,
+                                            cx,
+                                        )
                                     }))
                                     .children(binary.is_none().then(|| {
-                                        self.field("Python environment", &venv_label, cx)
+                                        self.field(
+                                            "python-environment",
+                                            self.t(
+                                                "Python environment",
+                                                "Окружение Python",
+                                            ),
+                                            &venv_label,
+                                            cx,
+                                        )
                                     }))
                                     .child(
                                         Label::new(if binary.is_some() {
-                                            "The bundled executable runs without a Python installation"
+                                            self.t(
+                                                "The bundled executable runs without a Python installation",
+                                                "Встроенный исполняемый файл работает без установки Python",
+                                            )
                                         } else {
-                                            "Setup uses uv when available, otherwise python3 -m venv"
+                                            self.t(
+                                                "Setup uses uv when available, otherwise python3 -m venv",
+                                                "Установка использует uv, если он доступен, иначе python3 -m venv",
+                                            )
                                         })
                                         .text_xs()
                                         .text_color(muted),
@@ -715,7 +880,12 @@ impl ZapretHub {
                                             .justify_between()
                                             .gap_4()
                                             .child(
-                                                Label::new("Proxy log").text_sm().font_medium(),
+                                                Label::new(self.t(
+                                                    "Proxy log",
+                                                    "Журнал прокси",
+                                                ))
+                                                .text_sm()
+                                                .font_medium(),
                                             )
                                             .child(
                                                 div()
@@ -723,7 +893,7 @@ impl ZapretHub {
                                                     .gap_2()
                                                     .child(
                                                         Button::new("tg-log-refresh")
-                                                            .label("Refresh")
+                                                            .label(self.t("Refresh", "Обновить"))
                                                             .small()
                                                             .ghost()
                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -733,7 +903,7 @@ impl ZapretHub {
                                                     )
                                                     .child(
                                                         Button::new("tg-log-clear")
-                                                            .label("Clear")
+                                                            .label(self.t("Clear", "Очистить"))
                                                             .small()
                                                             .ghost()
                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -758,10 +928,13 @@ impl ZapretHub {
                                             .bg(cx.theme().background)
                                             .overflow_y_scrollbar()
                                             .child(if log_lines.is_empty() {
-                                                Label::new("No output yet")
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .into_any_element()
+                                                Label::new(self.t(
+                                                    "No output yet",
+                                                    "Вывода пока нет",
+                                                ))
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .into_any_element()
                                             } else {
                                                 div()
                                                     .v_flex()

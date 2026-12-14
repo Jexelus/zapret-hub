@@ -28,9 +28,15 @@ fn theme_preference_resolves_against_system_appearance() {
 
 #[test]
 fn theme_preference_labels_and_ids_are_stable() {
-    assert_eq!(ThemePreference::System.label(), "System");
-    assert_eq!(ThemePreference::Light.label(), "Light");
-    assert_eq!(ThemePreference::Dark.label(), "Dark");
+    assert_eq!(ThemePreference::System.label(Language::English), "System");
+    assert_eq!(ThemePreference::Light.label(Language::English), "Light");
+    assert_eq!(ThemePreference::Dark.label(Language::English), "Dark");
+    assert_eq!(
+        ThemePreference::System.label(Language::Russian),
+        "Системная"
+    );
+    assert_eq!(ThemePreference::Light.label(Language::Russian), "Светлая");
+    assert_eq!(ThemePreference::Dark.label(Language::Russian), "Тёмная");
     assert_eq!(ThemePreference::System.id(), "theme-system");
     assert_eq!(ThemePreference::Light.id(), "theme-light");
     assert_eq!(ThemePreference::Dark.id(), "theme-dark");
@@ -69,34 +75,46 @@ fn tab_lists_all_sections_in_order() {
 
 #[test]
 fn tab_labels_ids_and_descriptions_are_stable() {
-    assert_eq!(Tab::Engine.label(), "Engine settings");
-    assert_eq!(Tab::Strategies.label(), "Strategies");
-    assert_eq!(Tab::Hosts.label(), "Hosts");
-    assert_eq!(Tab::Telegram.label(), "Telegram");
-    assert_eq!(Tab::Settings.label(), "Settings");
+    assert_eq!(Tab::Engine.label(Language::English), "Engine settings");
+    assert_eq!(Tab::Strategies.label(Language::English), "Strategies");
+    assert_eq!(Tab::Hosts.label(Language::English), "Hosts");
+    assert_eq!(Tab::Telegram.label(Language::English), "Telegram");
+    assert_eq!(Tab::Settings.label(Language::English), "Settings");
+    assert_eq!(Tab::Engine.label(Language::Russian), "Настройки движка");
+    assert_eq!(Tab::Strategies.label(Language::Russian), "Стратегии");
+    assert_eq!(Tab::Hosts.label(Language::Russian), "Хосты");
+    assert_eq!(Tab::Telegram.label(Language::Russian), "Telegram");
+    assert_eq!(Tab::Settings.label(Language::Russian), "Настройки");
     assert_eq!(Tab::Engine.id(), "tab-engine");
     assert_eq!(Tab::Strategies.id(), "tab-strategies");
     assert_eq!(Tab::Hosts.id(), "tab-hosts");
     assert_eq!(Tab::Telegram.id(), "tab-telegram");
     assert_eq!(Tab::Settings.id(), "tab-settings");
     assert_eq!(
-        Tab::Engine.description(),
+        Tab::Engine.description(Language::English),
         "Traffic, service control and the loaded engine"
     );
     assert_eq!(
-        Tab::Strategies.description(),
+        Tab::Strategies.description(Language::English),
         "Presets, target checks and remote strategy sources"
     );
     assert_eq!(
-        Tab::Hosts.description(),
+        Tab::Hosts.description(Language::English),
         "Host and IP lists used by the strategy presets"
     );
     assert_eq!(
-        Tab::Telegram.description(),
+        Tab::Telegram.description(Language::English),
         "MTProto WebSocket proxy for Telegram Desktop"
     );
     assert_eq!(
-        Tab::Settings.description(),
+        Tab::Settings.description(Language::English),
         "Appearance and application preferences"
+    );
+    for tab in Tab::ALL {
+        assert!(!tab.description(Language::Russian).is_empty());
+    }
+    assert_eq!(
+        Tab::Engine.description(Language::Russian),
+        "Трафик, управление службой и загруженный движок"
     );
 }

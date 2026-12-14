@@ -430,12 +430,24 @@ fn active_strategy_matches_preset_or_reports_custom() {
     assert_eq!(active.matched.as_deref(), Some("default"));
     assert_eq!(active.name, "Default");
     assert_eq!(active.profiles, 2);
-    assert_eq!(active.label(), "Default");
+    assert_eq!(active.label(Language::English), "Default");
+    assert_eq!(active.label(Language::Russian), "Default");
 
     std::fs::write(&config, "NFQWS2_OPT=\"\n--filter-tcp=8080\n\"\n").unwrap();
     let custom = read_active_strategy(&engine, &strategies).unwrap();
     assert_eq!(custom.matched, None);
-    assert_eq!(custom.label(), "custom · 1 profiles");
+    assert_eq!(custom.label(Language::English), "custom · 1 profiles");
+    assert_eq!(custom.label(Language::Russian), "своя · 1 профиль");
+    let custom_two = ActiveStrategy {
+        profiles: 2,
+        ..custom.clone()
+    };
+    assert_eq!(custom_two.label(Language::Russian), "своя · 2 профиля");
+    let custom_five = ActiveStrategy {
+        profiles: 5,
+        ..custom
+    };
+    assert_eq!(custom_five.label(Language::Russian), "своя · 5 профилей");
 
     std::fs::remove_file(&config).unwrap();
     assert!(read_active_strategy(&engine, &strategies).is_none());

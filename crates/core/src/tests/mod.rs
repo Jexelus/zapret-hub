@@ -15,6 +15,7 @@ mod common;
 mod engine;
 mod engine_bundle;
 mod hosts;
+mod i18n;
 mod install;
 mod paths;
 mod runtime;

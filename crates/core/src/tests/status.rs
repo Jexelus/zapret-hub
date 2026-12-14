@@ -96,6 +96,8 @@ fn probe_treats_inactive_service_and_empty_version_as_unknown() {
 
     assert!(!status.active);
     assert_eq!(status.version, VERSION_UNKNOWN);
+    assert_eq!(status.version_label(Language::English), VERSION_UNKNOWN);
+    assert_eq!(status.version_label(Language::Russian), "неизвестно");
 }
 
 #[test]
@@ -114,8 +116,16 @@ fn probe_windows_reads_tasklist_and_local_time() {
     assert_eq!(status.version, "winws2 v2.0.0");
     assert_eq!(status.config, engine.config.display().to_string());
     assert_eq!(status.checked_at, "09:41:00");
-    assert_eq!(status.state_label(), "active");
-    assert_eq!(status.pid_label("winws2.exe"), "winws2.exe · pid 4242");
+    assert_eq!(status.state_label(Language::English), "active");
+    assert_eq!(status.state_label(Language::Russian), "работает");
+    assert_eq!(
+        status.pid_label("winws2.exe", Language::English),
+        "winws2.exe · pid 4242"
+    );
+    assert_eq!(
+        status.pid_label("winws2.exe", Language::Russian),
+        "winws2.exe · pid 4242"
+    );
 }
 
 #[test]
@@ -151,6 +161,14 @@ fn probe_windows_degrades_when_the_process_is_missing() {
     assert!(!status.active);
     assert_eq!(status.pid, None);
     assert_eq!(status.version, "winws2.exe not found");
+    assert_eq!(
+        status.version_label(Language::English),
+        "winws2.exe not found"
+    );
+    assert_eq!(
+        status.version_label(Language::Russian),
+        "winws2.exe не найден"
+    );
     assert_eq!(status.checked_at, "12:00:00");
 }
 
@@ -201,17 +219,33 @@ fn state_label_reflects_activity() {
         ..ZapretStatus::probe(&Stub::default(), &Engine::default())
     };
 
-    assert_eq!(active.state_label(), "active");
-    assert_eq!(inactive.state_label(), "inactive");
+    assert_eq!(active.state_label(Language::English), "active");
+    assert_eq!(inactive.state_label(Language::English), "inactive");
+    assert_eq!(active.state_label(Language::Russian), "работает");
+    assert_eq!(inactive.state_label(Language::Russian), "остановлен");
 }
 
 #[test]
 fn pid_label_reports_pid_or_missing_process() {
     let mut status = ZapretStatus::probe(&Stub::default(), &Engine::default());
-    assert_eq!(status.pid_label("nfqws2"), "nfqws2 process not running");
+    assert_eq!(
+        status.pid_label("nfqws2", Language::English),
+        "nfqws2 process not running"
+    );
+    assert_eq!(
+        status.pid_label("nfqws2", Language::Russian),
+        "процесс nfqws2 не запущен"
+    );
 
     status.pid = Some(777);
-    assert_eq!(status.pid_label("nfqws2"), "nfqws2 · pid 777");
+    assert_eq!(
+        status.pid_label("nfqws2", Language::English),
+        "nfqws2 · pid 777"
+    );
+    assert_eq!(
+        status.pid_label("nfqws2", Language::Russian),
+        "nfqws2 · pid 777"
+    );
 }
 
 #[test]

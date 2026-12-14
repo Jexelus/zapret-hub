@@ -180,11 +180,11 @@ impl ServiceAction {
     }
 
     /// Button label.
-    pub fn label(self) -> &'static str {
+    pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Start => "Start",
-            Self::Stop => "Stop",
-            Self::Restart => "Restart",
+            Self::Start => language.pick("Start", "Запустить"),
+            Self::Stop => language.pick("Stop", "Остановить"),
+            Self::Restart => language.pick("Restart", "Перезапустить"),
         }
     }
 
@@ -213,11 +213,26 @@ impl ServiceAction {
     }
 
     /// Past tense used in success messages.
-    pub fn past_tense(self) -> &'static str {
+    pub fn past_tense(self, language: Language) -> &'static str {
+        match language {
+            Language::English => match self {
+                Self::Start => "Started",
+                Self::Stop => "Stopped",
+                Self::Restart => "Restarted",
+            },
+            Language::Russian => match self {
+                Self::Start => "Запущено",
+                Self::Stop => "Остановлено",
+                Self::Restart => "Перезапущено",
+            },
+        }
+    }
+
+    fn russian_verb(self) -> &'static str {
         match self {
-            Self::Start => "Started",
-            Self::Stop => "Stopped",
-            Self::Restart => "Restarted",
+            Self::Start => "запустить",
+            Self::Stop => "остановить",
+            Self::Restart => "перезапустить",
         }
     }
 }
@@ -237,17 +252,44 @@ pub struct ServiceOutcome {
 
 impl ServiceOutcome {
     /// One-line summary shown under the service controls.
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, language: Language) -> String {
         if self.success {
-            format!("{} {}", self.action.past_tense(), self.service)
+            format!("{} {}", self.action.past_tense(language), self.service)
         } else {
-            format!(
-                "Cannot {} {}: {}",
-                self.action.verb(),
-                self.service,
-                self.message
-            )
+            let message = translate_failure(&self.message, language);
+            match language {
+                Language::English => format!(
+                    "Cannot {} {}: {}",
+                    self.action.verb(),
+                    self.service,
+                    message
+                ),
+                Language::Russian => format!(
+                    "Не удалось {} {}: {}",
+                    self.action.russian_verb(),
+                    self.service,
+                    message
+                ),
+            }
         }
+    }
+}
+
+fn translate_failure(message: &str, language: Language) -> String {
+    match language {
+        Language::English => message.to_string(),
+        Language::Russian => match message {
+            "permission denied — authenticate with polkit" => {
+                "доступ запрещён — авторизуйтесь через polkit".to_string()
+            }
+            "permission denied — run as administrator" => {
+                "доступ запрещён — запустите от имени администратора".to_string()
+            }
+            "the command failed without an error message" => {
+                "команда завершилась без сообщения об ошибке".to_string()
+            }
+            other => other.to_string(),
+        },
     }
 }
 

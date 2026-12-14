@@ -2,6 +2,11 @@ use crate::app::prelude::*;
 use crate::app::*;
 
 impl ZapretHub {
+    /// Picks the English or Russian variant of a static UI message.
+    pub(crate) fn t(&self, english: &'static str, russian: &'static str) -> &'static str {
+        self.language.pick(english, russian)
+    }
+
     pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         if tab == Tab::Telegram {
@@ -25,24 +30,30 @@ impl ZapretHub {
     pub(crate) fn active_strategy_label(&self) -> String {
         self.active_strategy
             .as_ref()
-            .map(ActiveStrategy::label)
-            .unwrap_or_else(|| "unknown".to_string())
+            .map(|active| active.label(self.language))
+            .unwrap_or_else(|| self.t("unknown", "неизвестно").to_string())
     }
 
-    pub(crate) fn field(&self, label: &'static str, value: &str, cx: &Context<Self>) -> Div {
+    pub(crate) fn field(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        value: &str,
+        cx: &Context<Self>,
+    ) -> Div {
         div()
             .v_flex()
             .min_w_0()
             .gap_1()
             .child(
                 Label::new(label)
-                    .id(format!("field-{label}-label"))
+                    .id(format!("field-{id}-label"))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             )
             .child(
                 Label::new(value.to_string())
-                    .id(format!("field-{label}-value"))
+                    .id(format!("field-{id}-value"))
                     .text_sm()
                     .font_family(self.mono(cx))
                     .whitespace_nowrap()
@@ -68,7 +79,7 @@ impl ZapretHub {
                     .px_3()
                     .child(Label::new("zapret-hub").text_base().font_semibold())
                     .child(
-                        Label::new("DPI bypass monitor")
+                        Label::new(self.t("DPI bypass monitor", "Монитор обхода DPI"))
                             .text_xs()
                             .text_color(cx.theme().muted_foreground),
                     ),
@@ -90,7 +101,7 @@ impl ZapretHub {
                                     .h_flex()
                                     .w_full()
                                     .items_center()
-                                    .child(Label::new(tab.label()).text_sm()),
+                                    .child(Label::new(tab.label(self.language)).text_sm()),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)));
                         if selected {
@@ -117,9 +128,13 @@ impl ZapretHub {
                 div()
                     .v_flex()
                     .gap_1()
-                    .child(Label::new(self.active_tab.label()).text_3xl().font_medium())
                     .child(
-                        Label::new(self.active_tab.description())
+                        Label::new(self.active_tab.label(self.language))
+                            .text_3xl()
+                            .font_medium(),
+                    )
+                    .child(
+                        Label::new(self.active_tab.description(self.language))
                             .text_sm()
                             .text_color(cx.theme().muted_foreground),
                     ),

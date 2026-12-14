@@ -1,3 +1,5 @@
+use crate::i18n::Language;
+
 /// User preference for the color scheme.
 ///
 /// The app starts in [`ThemePreference::System`], so the initial theme follows
@@ -32,11 +34,11 @@ impl ThemePreference {
     }
 
     /// Short label shown on the theme button.
-    pub fn label(self) -> &'static str {
+    pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::System => "System",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::System => language.pick("System", "Системная"),
+            Self::Light => language.pick("Light", "Светлая"),
+            Self::Dark => language.pick("Dark", "Тёмная"),
         }
     }
 
@@ -89,24 +91,39 @@ impl Tab {
     }
 
     /// Label shown in the sidebar and as the page heading.
-    pub fn label(self) -> &'static str {
+    pub fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Engine => "Engine settings",
-            Self::Strategies => "Strategies",
-            Self::Hosts => "Hosts",
-            Self::Telegram => "Telegram",
-            Self::Settings => "Settings",
+            Self::Engine => language.pick("Engine settings", "Настройки движка"),
+            Self::Strategies => language.pick("Strategies", "Стратегии"),
+            Self::Hosts => language.pick("Hosts", "Хосты"),
+            Self::Telegram => language.pick("Telegram", "Telegram"),
+            Self::Settings => language.pick("Settings", "Настройки"),
         }
     }
 
     /// Short description shown under the page heading.
-    pub fn description(self) -> &'static str {
+    pub fn description(self, language: Language) -> &'static str {
         match self {
-            Self::Engine => "Traffic, service control and the loaded engine",
-            Self::Strategies => "Presets, target checks and remote strategy sources",
-            Self::Hosts => "Host and IP lists used by the strategy presets",
-            Self::Telegram => "MTProto WebSocket proxy for Telegram Desktop",
-            Self::Settings => "Appearance and application preferences",
+            Self::Engine => language.pick(
+                "Traffic, service control and the loaded engine",
+                "Трафик, управление службой и загруженный движок",
+            ),
+            Self::Strategies => language.pick(
+                "Presets, target checks and remote strategy sources",
+                "Пресеты, проверки целей и удалённые источники стратегий",
+            ),
+            Self::Hosts => language.pick(
+                "Host and IP lists used by the strategy presets",
+                "Списки хостов и IP, используемые пресетами",
+            ),
+            Self::Telegram => language.pick(
+                "MTProto WebSocket proxy for Telegram Desktop",
+                "MTProto WebSocket-прокси для Telegram Desktop",
+            ),
+            Self::Settings => language.pick(
+                "Appearance and application preferences",
+                "Оформление и параметры приложения",
+            ),
         }
     }
 }

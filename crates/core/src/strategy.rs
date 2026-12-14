@@ -239,10 +239,16 @@ pub struct ActiveStrategy {
 
 impl ActiveStrategy {
     /// Short label for the UI.
-    pub fn label(&self) -> String {
+    pub fn label(&self, language: Language) -> String {
         match &self.matched {
             Some(_) => self.name.clone(),
-            None => format!("custom · {} profiles", self.profiles),
+            None => match language {
+                Language::English => format!("custom · {} profiles", self.profiles),
+                Language::Russian => {
+                    let word = plural_ru(self.profiles, "профиль", "профиля", "профилей");
+                    format!("своя · {} {word}", self.profiles)
+                }
+            },
         }
     }
 }

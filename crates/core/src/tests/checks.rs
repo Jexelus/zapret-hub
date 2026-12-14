@@ -198,10 +198,18 @@ fn probe_ping_reports_reply_or_timeout() {
 
 #[test]
 fn ping_status_labels_round_to_milliseconds() {
-    assert_eq!(PingStatus::Replied(Some(12.3)).label(), "12 ms");
-    assert_eq!(PingStatus::Replied(Some(0.4)).label(), "0.4 ms");
-    assert_eq!(PingStatus::Replied(None).label(), "reply");
-    assert_eq!(PingStatus::Timeout.label(), "timeout");
+    assert_eq!(
+        PingStatus::Replied(Some(12.3)).label(Language::English),
+        "12 ms"
+    );
+    assert_eq!(
+        PingStatus::Replied(Some(0.4)).label(Language::English),
+        "0.4 ms"
+    );
+    assert_eq!(PingStatus::Replied(None).label(Language::English), "reply");
+    assert_eq!(PingStatus::Timeout.label(Language::English), "timeout");
+    assert_eq!(PingStatus::Replied(None).label(Language::Russian), "ответ");
+    assert_eq!(PingStatus::Timeout.label(Language::Russian), "таймаут");
 }
 
 #[test]

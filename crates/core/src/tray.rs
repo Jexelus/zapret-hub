@@ -1,3 +1,5 @@
+use crate::i18n::Language;
+
 /// One strategy offered in the tray menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayStrategy {
@@ -16,6 +18,8 @@ pub struct TrayState {
     pub active_strategy: Option<String>,
     /// Presets available for switching.
     pub strategies: Vec<TrayStrategy>,
+    /// Interface language of the menu labels.
+    pub language: Language,
     /// Bumped whenever a visible field changes.
     pub revision: u32,
 }
@@ -27,16 +31,19 @@ impl TrayState {
         service_active: bool,
         active_strategy: Option<String>,
         strategies: Vec<TrayStrategy>,
+        language: Language,
     ) -> bool {
         let changed = self.service_active != service_active
             || self.active_strategy != active_strategy
-            || self.strategies != strategies;
+            || self.strategies != strategies
+            || self.language != language;
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
         self.service_active = service_active;
         self.active_strategy = active_strategy;
         self.strategies = strategies;
+        self.language = language;
         changed
     }
 }
@@ -112,6 +119,7 @@ fn tray_separator(id: i32) -> TrayMenuItem {
 
 /// Builds the tray menu with stable ids for the current state.
 pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
+    let language = state.language;
     let mut strategies = Vec::with_capacity(state.strategies.len());
     for (index, strategy) in state.strategies.iter().enumerate() {
         let checked = state.active_strategy.as_deref() == Some(strategy.id.as_str());
@@ -126,14 +134,20 @@ pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
     if strategies.is_empty() {
         strategies.push(tray_item(
             99,
-            "No presets",
+            language.pick("No presets", "Нет пресетов"),
             false,
             TrayMenuKind::Standard,
             None,
         ));
     }
 
-    let mut strategies_menu = tray_item(20, "Strategies", true, TrayMenuKind::Submenu, None);
+    let mut strategies_menu = tray_item(
+        20,
+        language.pick("Strategies", "Стратегии"),
+        true,
+        TrayMenuKind::Submenu,
+        None,
+    );
     strategies_menu.children = strategies;
 
     TrayMenuItem {
@@ -145,7 +159,7 @@ pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
         children: vec![
             tray_item(
                 1,
-                "Open zapret-hub",
+                language.pick("Open zapret-hub", "Открыть zapret-hub"),
                 true,
                 TrayMenuKind::Standard,
                 Some(TrayAction::Open),
@@ -154,9 +168,9 @@ pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
             tray_item(
                 10,
                 if state.service_active {
-                    "zapret2: active"
+                    language.pick("zapret2: active", "zapret2: работает")
                 } else {
-                    "zapret2: inactive"
+                    language.pick("zapret2: inactive", "zapret2: остановлен")
                 },
                 false,
                 TrayMenuKind::Standard,
@@ -165,9 +179,9 @@ pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
             tray_item(
                 11,
                 if state.service_active {
-                    "Stop zapret2"
+                    language.pick("Stop zapret2", "Остановить zapret2")
                 } else {
-                    "Start zapret2"
+                    language.pick("Start zapret2", "Запустить zapret2")
                 },
                 true,
                 TrayMenuKind::Standard,
@@ -175,7 +189,7 @@ pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
             ),
             tray_item(
                 12,
-                "Restart zapret2",
+                language.pick("Restart zapret2", "Перезапустить zapret2"),
                 true,
                 TrayMenuKind::Standard,
                 Some(TrayAction::RestartService),
@@ -185,7 +199,7 @@ pub fn build_tray_menu(state: &TrayState) -> TrayMenuItem {
             tray_separator(900),
             tray_item(
                 901,
-                "Quit zapret-hub",
+                language.pick("Quit zapret-hub", "Выйти из zapret-hub"),
                 true,
                 TrayMenuKind::Standard,
                 Some(TrayAction::Quit),

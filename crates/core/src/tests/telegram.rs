@@ -27,13 +27,19 @@ fn tg_proxy_config_roundtrip_and_validation() {
         .validate()
         .is_err()
     );
-    assert!(
-        TgProxyConfig {
-            host: String::new(),
-            ..config
-        }
-        .validate()
-        .is_err()
+    assert_eq!(
+        config.validate_in(Language::Russian),
+        Ok(()),
+        "valid configs pass in every language"
+    );
+    let empty_host = TgProxyConfig {
+        host: String::new(),
+        ..config
+    };
+    assert!(empty_host.validate().is_err());
+    assert_eq!(
+        empty_host.validate_in(Language::Russian).unwrap_err(),
+        "хост не может быть пустым"
     );
 
     let parsed = TgProxyConfig::parse(

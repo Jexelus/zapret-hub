@@ -19,7 +19,7 @@ impl ZapretHub {
                     .active_strategy
                     .as_ref()
                     .and_then(|active| active.matched.clone());
-                state.update(self.status.active, active, strategies)
+                state.update(self.status.active, active, strategies, self.language)
             })
             .unwrap_or(false);
         if changed {

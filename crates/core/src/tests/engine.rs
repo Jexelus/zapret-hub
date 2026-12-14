@@ -174,5 +174,8 @@ fn probe_uses_engine_fields() {
     assert_eq!(status.pid, Some(77));
     assert_eq!(status.version, "custom v9");
     assert_eq!(status.config, "/opt/custom/config");
-    assert_eq!(status.pid_label("customd"), "customd · pid 77");
+    assert_eq!(
+        status.pid_label("customd", Language::English),
+        "customd · pid 77"
+    );
 }

@@ -11,7 +11,9 @@ impl ZapretHub {
         if url.trim().is_empty() {
             self.strategy_notice = Some(Notice {
                 ok: false,
-                text: "Enter a git repository URL".to_string(),
+                text: self
+                    .t("Enter a git repository URL", "Введите URL git-репозитория")
+                    .to_string(),
             });
             cx.notify();
             return;
@@ -20,7 +22,9 @@ impl ZapretHub {
         self.strategy_busy = true;
         self.strategy_notice = Some(Notice {
             ok: true,
-            text: "Fetching strategies…".to_string(),
+            text: self
+                .t("Fetching strategies…", "Загрузка стратегий…")
+                .to_string(),
         });
         cx.notify();
 
@@ -43,9 +47,17 @@ impl ZapretHub {
                         view.sandbox_checks.retain(|id, _| ids.contains(id));
                         view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
                         view.sync_tray();
+                        let language = view.language;
                         view.strategy_notice = Some(Notice {
                             ok: true,
-                            text: format!("Loaded {count} strategies from the repository"),
+                            text: match language {
+                                Language::English => {
+                                    format!("Loaded {count} strategies from the repository")
+                                }
+                                Language::Russian => {
+                                    format!("Загружено стратегий из репозитория: {count}")
+                                }
+                            },
                         });
                     }
                     Err(err) => {
@@ -114,12 +126,27 @@ impl ZapretHub {
         };
         self.sandbox_notice = Some(Notice {
             ok: true,
-            text: if self.engine.platform == Platform::Windows {
-                format!("Checking {total} preset(s); the zapret service is stopped temporarily…")
-            } else {
-                format!(
-                    "Running isolated checks for {total} preset(s) in a temporary network namespace…"
-                )
+            text: match self.language {
+                Language::English => {
+                    if self.engine.platform == Platform::Windows {
+                        format!(
+                            "Checking {total} preset(s); the zapret service is stopped temporarily…"
+                        )
+                    } else {
+                        format!(
+                            "Running isolated checks for {total} preset(s) in a temporary network namespace…"
+                        )
+                    }
+                }
+                Language::Russian => {
+                    if self.engine.platform == Platform::Windows {
+                        format!("Проверка пресетов ({total}); служба zapret временно остановлена…")
+                    } else {
+                        format!(
+                            "Изолированная проверка пресетов ({total}) во временном сетевом пространстве имён…"
+                        )
+                    }
+                }
             },
         });
         cx.notify();
@@ -128,8 +155,11 @@ impl ZapretHub {
         let targets = self.check_targets.clone();
         let requested = ids.clone();
         let modal_id = modal_id.clone();
+        let language = self.language;
         let (events, receiver) = async_channel::unbounded::<SandboxEvent>();
-        std::thread::spawn(move || run_sandbox_streaming(engine, strategies, targets, events));
+        std::thread::spawn(move || {
+            run_sandbox_streaming(engine, strategies, targets, events, language)
+        });
 
         cx.spawn(async move |this, cx| {
             let mut probes_per_strategy = 0usize;
@@ -163,7 +193,12 @@ impl ZapretHub {
                     view.sandbox_busy = false;
                     view.sandbox_notice = Some(Notice {
                         ok: false,
-                        text: "strategy check stopped unexpectedly".to_string(),
+                        text: view
+                            .t(
+                                "strategy check stopped unexpectedly",
+                                "проверка стратегий неожиданно прервалась",
+                            )
+                            .to_string(),
                     });
                     cx.notify();
                 })
@@ -249,7 +284,7 @@ impl ZapretHub {
                     let probes = self.sandbox_probes.get(id).cloned().unwrap_or_default();
                     if probes.is_empty() {
                         self.sandbox_checks
-                            .insert(id.clone(), CheckUi::Failed("no probes ran".to_string()));
+                            .insert(id.clone(), CheckUi::Failed(self.no_probes_text()));
                     } else {
                         let ok = probes.iter().filter(|probe| probe.status.is_ok()).count();
                         self.sandbox_checks.insert(
@@ -281,9 +316,16 @@ impl ZapretHub {
                     self.sandbox_notice = Some(Notice {
                         ok: total > 0 && ok_total == total && !any_failed,
                         text: if total == 0 {
-                            "no probe results returned".to_string()
+                            self.t(
+                                "no probe results returned",
+                                "проверки не вернули результатов",
+                            )
+                            .to_string()
                         } else {
-                            format!("{ok_total}/{total} probes OK")
+                            match self.language {
+                                Language::English => format!("{ok_total}/{total} probes OK"),
+                                Language::Russian => format!("успешно {ok_total}/{total}"),
+                            }
                         },
                     });
                 }
@@ -311,17 +353,33 @@ impl ZapretHub {
         if finished < requested.len() {
             self.sandbox_notice = Some(Notice {
                 ok: true,
-                text: format!(
-                    "Checked {finished}/{} presets…{}",
-                    requested.len(),
-                    if self.engine.platform == Platform::Windows {
-                        " (zapret service paused)"
-                    } else {
-                        ""
-                    }
-                ),
+                text: match self.language {
+                    Language::English => format!(
+                        "Checked {finished}/{} presets…{}",
+                        requested.len(),
+                        if self.engine.platform == Platform::Windows {
+                            " (zapret service paused)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    Language::Russian => format!(
+                        "Проверено {finished}/{} пресетов…{}",
+                        requested.len(),
+                        if self.engine.platform == Platform::Windows {
+                            " (служба zapret приостановлена)"
+                        } else {
+                            ""
+                        }
+                    ),
+                },
             });
         }
+    }
+
+    pub(crate) fn no_probes_text(&self) -> String {
+        self.t("no probes ran", "проверки не выполнялись")
+            .to_string()
     }
 
     pub(crate) fn close_check_modal(&mut self, cx: &mut Context<Self>) {
@@ -333,7 +391,9 @@ impl ZapretHub {
     /// Installs the checked preset and restarts the engine service.
     pub(crate) fn apply_strategy(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.install_state.is_complete() {
-            let text = "Install zapret2 first".to_string();
+            let text = self
+                .t("Install zapret2 first", "Сначала установите zapret2")
+                .to_string();
             if self.check_modal.is_none() {
                 self.sandbox_notice = Some(Notice {
                     ok: false,
@@ -360,7 +420,12 @@ impl ZapretHub {
         self.apply_target = Some(id.to_string());
         let progress = Notice {
             ok: true,
-            text: "Installing the strategy and restarting the service…".to_string(),
+            text: self
+                .t(
+                    "Installing the strategy and restarting the service…",
+                    "Установка стратегии и перезапуск службы…",
+                )
+                .to_string(),
         };
         if self.check_modal.is_none() {
             self.sandbox_notice = Some(Notice {
@@ -372,9 +437,12 @@ impl ZapretHub {
         cx.notify();
 
         let engine = self.engine.clone();
+        let language = self.language;
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { apply_strategy_blocking(engine, strategy) })
+                .background_spawn(
+                    async move { apply_strategy_blocking(engine, strategy, language) },
+                )
                 .await;
             this.update(cx, |view, cx| {
                 view.apply_busy = false;
@@ -382,9 +450,17 @@ impl ZapretHub {
                 match result {
                     Ok(name) => {
                         view.check_modal = None;
+                        let language = view.language;
                         view.sandbox_notice = Some(Notice {
                             ok: true,
-                            text: format!("Applied {name}; service restarted"),
+                            text: match language {
+                                Language::English => {
+                                    format!("Applied {name}; service restarted")
+                                }
+                                Language::Russian => {
+                                    format!("Применено: {name}; служба перезапущена")
+                                }
+                            },
                         });
                         view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
                         view.sync_tray();
@@ -473,11 +549,20 @@ impl ZapretHub {
                         div()
                             .v_flex()
                             .gap_1()
-                            .child(Label::new("Strategies").text_sm().font_medium())
                             .child(
-                                Label::new(format!(
-                                    "{total} presets · {passing} passing · {checked} checked"
-                                ))
+                                Label::new(self.t("Strategies", "Стратегии"))
+                                    .text_sm()
+                                    .font_medium(),
+                            )
+                            .child(
+                                Label::new(match self.language {
+                                    Language::English => format!(
+                                        "{total} presets · {passing} passing · {checked} checked"
+                                    ),
+                                    Language::Russian => format!(
+                                        "Пресетов: {total} · прошло: {passing} · проверено: {checked}"
+                                    ),
+                                })
                                 .text_xs()
                                 .text_color(muted),
                             ),
@@ -485,9 +570,9 @@ impl ZapretHub {
                     .child(
                         Button::new("check-all")
                             .label(if self.sandbox_busy {
-                                "Checking…"
+                                self.t("Checking…", "Проверка…")
                             } else {
-                                "Check all"
+                                self.t("Check all", "Проверить все")
                             })
                             .secondary()
                             .disabled(self.sandbox_busy || self.apply_busy)
@@ -500,15 +585,24 @@ impl ZapretHub {
                     .text_color(if notice.ok { muted } else { cx.theme().danger })
             }))
             .children((!self.install_state.is_complete()).then(|| {
-                Label::new("Install the zapret service on the Engine tab to switch presets")
-                    .text_xs()
-                    .text_color(cx.theme().danger)
+                Label::new(self.t(
+                    "Install the zapret service on the Engine tab to switch presets",
+                    "Установите службу zapret на вкладке «Настройки движка», чтобы переключать пресеты",
+                ))
+                .text_xs()
+                .text_color(cx.theme().danger)
             }))
             .child(
                 Label::new(if self.engine.platform == Platform::Windows {
-                    "Windows checks stop the zapret service temporarily and ask for administrator rights"
+                    self.t(
+                        "Windows checks stop the zapret service temporarily and ask for administrator rights",
+                        "В Windows проверки временно останавливают службу zapret и запрашивают права администратора",
+                    )
                 } else {
-                    "Isolated checks use a temporary network namespace; the running service is untouched"
+                    self.t(
+                        "Isolated checks use a temporary network namespace; the running service is untouched",
+                        "Изолированные проверки используют временное сетевое пространство имён; запущенная служба не затрагивается",
+                    )
                 })
                 .text_xs()
                 .text_color(muted),
@@ -531,9 +625,12 @@ impl ZapretHub {
             .border_color(cx.theme().border)
             .bg(cx.theme().muted)
             .child(
-                Label::new("Load a set from a git repository")
-                    .text_xs()
-                    .text_color(muted),
+                Label::new(self.t(
+                    "Load a set from a git repository",
+                    "Загрузить набор из git-репозитория",
+                ))
+                .text_xs()
+                .text_color(muted),
             )
             .child(
                 div()
@@ -544,7 +641,7 @@ impl ZapretHub {
                     .child(div().flex_1().min_w_0().child(Input::new(&self.repo_url)))
                     .child(
                         Button::new("strategy-fetch")
-                            .label("Load")
+                            .label(self.t("Load", "Загрузить"))
                             .secondary()
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.load_strategies_from_repo(cx)),
@@ -573,10 +670,17 @@ impl ZapretHub {
                 .w_full()
                 .flex_shrink_0()
                 .child(
-                    Label::new(if self.engine.platform == Platform::Windows {
-                        "Select a preset to inspect its winws2 options"
-                    } else {
-                        "Select a preset to inspect its nfqws2 options"
+                    Label::new(match (self.engine.platform, self.language) {
+                        (Platform::Windows, Language::English) => {
+                            "Select a preset to inspect its winws2 options"
+                        }
+                        (Platform::Windows, Language::Russian) => {
+                            "Выберите пресет, чтобы посмотреть его параметры winws2"
+                        }
+                        (_, Language::English) => "Select a preset to inspect its nfqws2 options",
+                        (_, Language::Russian) => {
+                            "Выберите пресет, чтобы посмотреть его параметры nfqws2"
+                        }
                     })
                     .text_xs()
                     .text_color(muted),
@@ -607,10 +711,13 @@ impl ZapretHub {
                             .text_color(muted),
                     )
                     .child(
-                        Label::new(if self.engine.platform == Platform::Windows {
-                            "expanded winws2 options"
-                        } else {
-                            "expanded nfqws2 options"
+                        Label::new(match (self.engine.platform, self.language) {
+                            (Platform::Windows, Language::English) => "expanded winws2 options",
+                            (Platform::Windows, Language::Russian) => {
+                                "развёрнутые параметры winws2"
+                            }
+                            (_, Language::English) => "expanded nfqws2 options",
+                            (_, Language::Russian) => "развёрнутые параметры nfqws2",
                         })
                         .text_xs()
                         .text_color(muted),
@@ -643,12 +750,12 @@ impl ZapretHub {
         let mono = self.mono(cx);
         let muted = cx.theme().muted_foreground;
         let (status_text, status_color) = match self.sandbox_checks.get(&strategy.id) {
-            Some(CheckUi::Running) => ("checking…".to_string(), muted),
+            Some(CheckUi::Running) => (self.t("checking…", "проверка…").to_string(), muted),
             Some(CheckUi::Done { ok, total }) if ok == total => {
                 (format!("{ok}/{total} OK"), cx.theme().success)
             }
             Some(CheckUi::Done { ok, total }) => (format!("{ok}/{total} OK"), cx.theme().danger),
-            Some(CheckUi::Failed(_)) => ("failed".to_string(), cx.theme().danger),
+            Some(CheckUi::Failed(_)) => (self.t("failed", "ошибка").to_string(), cx.theme().danger),
             None => ("—".to_string(), muted),
         };
         let failure = match self.sandbox_checks.get(&strategy.id) {
@@ -728,7 +835,7 @@ impl ZapretHub {
                     .gap_2()
                     .child(
                         Button::new(format!("check-{}", strategy.id))
-                            .label("Check")
+                            .label(self.t("Check", "Проверить"))
                             .small()
                             .ghost()
                             .disabled(self.sandbox_busy || self.apply_busy)
@@ -738,7 +845,11 @@ impl ZapretHub {
                     )
                     .child(
                         Button::new(format!("switch-{}", strategy.id))
-                            .label(if applying { "Switching…" } else { "Switch" })
+                            .label(if applying {
+                                self.t("Switching…", "Переключение…")
+                            } else {
+                                self.t("Switch", "Переключить")
+                            })
                             .small()
                             .secondary()
                             .loading(applying)

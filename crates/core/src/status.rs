@@ -46,16 +46,35 @@ impl ZapretStatus {
     }
 
     /// `active` / `inactive` label for the service.
-    pub fn state_label(&self) -> &'static str {
-        if self.active { "active" } else { "inactive" }
+    pub fn state_label(&self, language: Language) -> &'static str {
+        match (self.active, language) {
+            (true, Language::English) => "active",
+            (false, Language::English) => "inactive",
+            (true, Language::Russian) => "работает",
+            (false, Language::Russian) => "остановлен",
+        }
     }
 
     /// Human-readable description of the engine process.
-    pub fn pid_label(&self, process: &str) -> String {
-        match self.pid {
-            Some(pid) => format!("{process} · pid {pid}"),
-            None => format!("{process} process not running"),
+    pub fn pid_label(&self, process: &str, language: Language) -> String {
+        match (self.pid, language) {
+            (Some(pid), _) => format!("{process} · pid {pid}"),
+            (None, Language::English) => format!("{process} process not running"),
+            (None, Language::Russian) => format!("процесс {process} не запущен"),
         }
+    }
+
+    /// Version shown in the UI, localizing the fallback values.
+    pub fn version_label(&self, language: Language) -> String {
+        if self.version == VERSION_UNKNOWN {
+            return language.pick("unknown", "неизвестно").to_string();
+        }
+        if language == Language::Russian
+            && let Some(process) = self.version.strip_suffix(" not found")
+        {
+            return format!("{process} не найден");
+        }
+        self.version.clone()
     }
 
     /// Last check time, or an em dash when the clock probe failed.

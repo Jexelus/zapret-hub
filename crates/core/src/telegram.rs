@@ -63,14 +63,31 @@ impl TgProxyConfig {
 
     /// Checks the values that are easy to get wrong in the UI.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_in(Language::English)
+    }
+
+    /// [`Self::validate`] with localized error messages.
+    pub fn validate_in(&self, language: Language) -> Result<(), String> {
         if self.host.trim().is_empty() {
-            return Err("host must not be empty".to_string());
+            return Err(language
+                .pick("host must not be empty", "хост не может быть пустым")
+                .to_string());
         }
         if self.port == 0 {
-            return Err("port must be 1..65535".to_string());
+            return Err(language
+                .pick(
+                    "port must be 1..65535",
+                    "порт должен быть в диапазоне 1..65535",
+                )
+                .to_string());
         }
         if self.secret.len() != 32 || !self.secret.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            return Err("secret must be 32 hex characters".to_string());
+            return Err(language
+                .pick(
+                    "secret must be 32 hex characters",
+                    "секрет должен состоять из 32 шестнадцатеричных символов",
+                )
+                .to_string());
         }
         Ok(())
     }
