@@ -1,46 +1,31 @@
-## zapret-hub 0.4.7
+## zapret-hub 0.4.8
 
-### Linux DPI bypass fix
+### Russian interface
 
-The bundled zapret2 installation now ships the missing upstream
-`ipset/create_ipset.sh` and `def.sh` helpers. Without them the init script
-could not create the `nozapret` nft set, the firewall jump rules were never
-installed and DPI bypass did not work at all — Discord hung on
-"Checking update" on Linux. Existing installations that lack these helpers are
-now detected and offered a repair.
+The interface is now available in Russian as well as English. Switch between
+**English** and **Русский** in **Settings → Language** (in Russian:
+**Настройки → Язык**). The choice applies immediately to the window and the
+system tray menu and is saved as `language = en` or `language = ru` in the
+settings file. English remains the default.
 
-Isolated strategy checks now actually isolate the tested preset: the
-`nfqws2` engine and the probes run inside the throwaway network namespace
-(NFQUEUE queues are per network namespace), and hostnames are resolved on the
-host and pinned with `curl --resolve`. Previously both the engine and the
-probes ran on the host, so every strategy falsely reported errors against the
-active service. In a full run against Discord most presets now pass 12/12
-probes; three `fake-tls-auto` variants still fail against Discord on this
-network.
-
-### Licensing and packaging
-
-- The project is now licensed under MIT (`LICENSE`).
-- Arch Linux: the release workflow builds `zapret-hub-bin` and publishes a
-  pacman repository on GitHub Pages. Add it with the single command from the
-  README, then install with `yay -S zapret-hub-bin` (or
-  `sudo pacman -S zapret-hub-bin`). Updates work through the regular
-  `yay -Syu` / `pacman -Syu` flow.
-- The built `zapret-hub-bin-<version>-1-x86_64.pkg.tar.zst` and its `.sha256`
-  are attached to every GitHub release.
+Translated: tabs and page headings, settings, the engine dashboard and service
+controls, target checks, strategies, host lists, the Telegram proxy tab and its
+notices, the strategy check modal and the tray menu. Technical tokens such as
+`nfqws2`, `winws2.exe`, protocol labels `HTTP`/`TLS1.2`/`TLS1.3`, paths and
+commands are left unchanged.
 
 ### Downloads
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.7-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.8-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.7-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.8-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-bin-0.4.7-1-x86_64.pkg.tar.zst` — Arch Linux package (also
+- `zapret-hub-bin-0.4.8-1-x86_64.pkg.tar.zst` — Arch Linux package (also
   available through the pacman repository).
-- `zapret-hub-0.4.7-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.7-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.8-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.8-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 
@@ -56,7 +41,7 @@ network.
    working even if the temporary folder is cleaned later.
 4. **Settings → Paths** opens the engine or strategies folder in the file
    manager. **Settings → Startup** controls autostart for the app and the
-   Telegram proxy.
+   Telegram proxy. **Settings → Language** switches the interface language.
 
 ### Notes
 
