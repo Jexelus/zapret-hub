@@ -456,19 +456,37 @@ pub fn find_tg_proxy_in(proc_root: &Path, config: &TgProxyConfig) -> Option<u32>
         let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
             continue;
         };
-        if raw.is_empty() {
-            continue;
-        }
-        let args: Vec<String> = raw
-            .split(|byte| *byte == 0)
-            .filter(|part| !part.is_empty())
-            .map(|part| String::from_utf8_lossy(part).into_owned())
-            .collect();
-        if tg_proxy_args_match(&args, config) {
+        if tg_proxy_cmdline_matches(&raw, config) {
             return Some(pid);
         }
     }
     None
+}
+
+/// Whether the process `pid` under `proc_root` still runs the proxy for `config`.
+///
+/// Uses the same command-line match as [`find_tg_proxy_in`], so both the Python
+/// module (`-m proxy.tg_ws_proxy`) and the bundled `tg-ws-proxy` executable are
+/// recognized. A missing process, an empty command line or a different
+/// port/secret does not match.
+pub fn tg_proxy_pid_matches(proc_root: &Path, pid: u32, config: &TgProxyConfig) -> bool {
+    std::fs::read(proc_root.join(pid.to_string()).join("cmdline"))
+        .map(|raw| tg_proxy_cmdline_matches(&raw, config))
+        .unwrap_or(false)
+}
+
+/// Splits a NUL-separated `/proc/<pid>/cmdline` image and checks it against
+/// `config`.
+fn tg_proxy_cmdline_matches(raw: &[u8], config: &TgProxyConfig) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    let args: Vec<String> = raw
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect();
+    tg_proxy_args_match(&args, config)
 }
 
 /// Whether a process command line is the bundled proxy with this configuration.

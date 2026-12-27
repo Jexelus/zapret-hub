@@ -7,7 +7,7 @@ use zapret_hub_core::tg_proxy_stop_command;
 impl ZapretHub {
     pub(crate) fn refresh_tg_status(&mut self) {
         if let Some(pid) = self.tg_external_pid {
-            if !tg_pid_alive(pid) {
+            if !tg_pid_alive(pid, &self.tg_config) {
                 self.tg_external_pid = None;
                 self.watchdog.connection(
                     "telegram proxy connection lost",
@@ -173,7 +173,7 @@ impl ZapretHub {
 
     pub(crate) fn stop_tg_proxy(&mut self, cx: &mut Context<Self>) {
         if let Some(pid) = self.tg_external_pid.take() {
-            let stopped = terminate_tg_pid(pid);
+            let stopped = terminate_tg_pid(pid, &self.tg_config);
             if !stopped {
                 self.watchdog.connection(
                     "telegram proxy failed to stop",
@@ -240,7 +240,6 @@ impl ZapretHub {
         }
 
         let running = self.tg_child.is_some() || self.tg_external_pid.is_some();
-        self.tg_config = config.clone();
         if let Some(path) = &self.tg_config_path
             && let Err(err) = write_tg_proxy_config(path, &config)
         {
@@ -253,7 +252,12 @@ impl ZapretHub {
         }
 
         if running {
+            // Stop the old instance while `self.tg_config` still describes it,
+            // so liveness checks match the running port and secret.
             self.stop_tg_proxy(cx);
+        }
+        self.tg_config = config;
+        if running {
             self.start_tg_proxy(cx);
         } else {
             self.tg_notice = Some(Notice {
@@ -988,24 +992,22 @@ impl ZapretHub {
     }
 }
 
-/// Whether `pid` still runs the bundled proxy module.
-fn tg_pid_alive(pid: u32) -> bool {
+/// Whether `pid` still runs the bundled proxy for `config`.
+fn tg_pid_alive(pid: u32, config: &TgProxyConfig) -> bool {
     #[cfg(unix)]
+    let alive = tg_proxy_pid_matches(Path::new("/proc"), pid, config);
+    #[cfg(windows)]
     let alive = {
-        const MODULE: &[u8] = b"proxy.tg_ws_proxy";
-        std::fs::read(format!("/proc/{pid}/cmdline"))
-            .map(|raw| raw.windows(MODULE.len()).any(|window| window == MODULE))
+        let _ = config;
+        quiet_command("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .map(|out| {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                out.status.success() && stdout.contains(&pid.to_string())
+            })
             .unwrap_or(false)
     };
-    #[cfg(windows)]
-    let alive = quiet_command("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .output()
-        .map(|out| {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            out.status.success() && stdout.contains(&pid.to_string())
-        })
-        .unwrap_or(false);
     alive
 }
 
@@ -1024,7 +1026,7 @@ pub(crate) fn kill_tg_child(child: &mut Child) {
 }
 
 /// Terminates an adopted proxy, escalating to a hard kill after a short grace.
-fn terminate_tg_pid(pid: u32) -> bool {
+fn terminate_tg_pid(pid: u32, config: &TgProxyConfig) -> bool {
     #[cfg(unix)]
     {
         let target = pid.to_string();
@@ -1032,7 +1034,7 @@ fn terminate_tg_pid(pid: u32) -> bool {
             .args(["-TERM", target.as_str()])
             .status();
         for _ in 0..30 {
-            if !tg_pid_alive(pid) {
+            if !tg_pid_alive(pid, config) {
                 return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1041,7 +1043,7 @@ fn terminate_tg_pid(pid: u32) -> bool {
             .args(["-KILL", target.as_str()])
             .status();
         for _ in 0..10 {
-            if !tg_pid_alive(pid) {
+            if !tg_pid_alive(pid, config) {
                 return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1053,7 +1055,7 @@ fn terminate_tg_pid(pid: u32) -> bool {
         let (program, args) = tg_proxy_stop_command(Platform::Windows, pid);
         let _ = quiet_command(program).args(&args).status();
         for _ in 0..40 {
-            if !tg_pid_alive(pid) {
+            if !tg_pid_alive(pid, config) {
                 return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));

@@ -42,8 +42,8 @@ pub(crate) use zapret_hub_core::{
     strategy_cache_root, strategy_folder, strategy_install_root, strategy_repo_dir,
     strategy_repo_search_dir, stream_command_cancellable, system_base_dir, system_binary_dir,
     system_install_state, tg_proxy_adoptable, tg_proxy_binary, tg_proxy_bundle,
-    tg_proxy_config_path, tg_proxy_launch, tg_proxy_link, tg_proxy_ready, tg_proxy_setup_commands,
-    tg_proxy_venv, watchdog_log_path_for, windows_install_root, windows_installed_engine,
-    windows_service_engine, write_default_strategy_args, write_host_list, write_settings,
-    write_strategy_args, write_tg_proxy_config,
+    tg_proxy_config_path, tg_proxy_launch, tg_proxy_link, tg_proxy_pid_matches, tg_proxy_ready,
+    tg_proxy_setup_commands, tg_proxy_venv, watchdog_log_path_for, windows_install_root,
+    windows_installed_engine, windows_service_engine, write_default_strategy_args, write_host_list,
+    write_settings, write_strategy_args, write_tg_proxy_config,
 };

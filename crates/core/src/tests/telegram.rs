@@ -281,6 +281,56 @@ fn tg_proxy_binary_is_preferred_over_python() {
 }
 
 #[test]
+fn tg_proxy_pid_matches_binary_module_and_config() {
+    let root = temp_proc_dir();
+    let secret = "ab".repeat(16);
+    let config = tg_config(1443, &secret);
+
+    write_cmdline(
+        &root,
+        "600",
+        &[
+            "/opt/zapret-hub/engines/tg-ws-proxy/tg-ws-proxy",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "1443",
+            "--secret",
+            &secret,
+        ],
+    );
+    write_cmdline(
+        &root,
+        "601",
+        &[
+            "/venv/bin/python",
+            "-m",
+            "proxy.tg_ws_proxy",
+            "--port",
+            "1443",
+            "--secret",
+            &secret,
+        ],
+    );
+    write_cmdline(
+        &root,
+        "602",
+        &["/opt/tg-ws-proxy", "--port", "2443", "--secret", &secret],
+    );
+    write_cmdline(&root, "603", &["python", "-m", "http.server", "1443"]);
+    std::fs::create_dir_all(root.join("604")).unwrap();
+    std::fs::write(root.join("604/cmdline"), b"").unwrap();
+
+    assert!(tg_proxy_pid_matches(&root, 600, &config));
+    assert!(tg_proxy_pid_matches(&root, 601, &config));
+    assert!(!tg_proxy_pid_matches(&root, 602, &config));
+    assert!(!tg_proxy_pid_matches(&root, 603, &config));
+    assert!(!tg_proxy_pid_matches(&root, 604, &config));
+    assert!(!tg_proxy_pid_matches(&root, 605, &config));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn find_tg_proxy_matches_the_bundled_binary() {
     let root = temp_proc_dir();
     let secret = "ab".repeat(16);
