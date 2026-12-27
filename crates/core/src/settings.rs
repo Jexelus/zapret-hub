@@ -12,6 +12,14 @@ pub struct AppSettings {
     pub tg_autostart: bool,
     /// Interface language.
     pub language: Language,
+    /// Optional custom directory searched for the engine before the automatic
+    /// bundle locations. May be an engine directory or an engines root.
+    pub engine_path: Option<PathBuf>,
+    /// Optional custom directory searched for `*.strategy` files before the
+    /// bundled and cached repository presets.
+    pub strategies_path: Option<PathBuf>,
+    /// Optional directory where watchdog log files are written.
+    pub log_dir: Option<PathBuf>,
 }
 
 impl Default for AppSettings {
@@ -20,8 +28,16 @@ impl Default for AppSettings {
             close_to_tray: true,
             tg_autostart: false,
             language: Language::default(),
+            engine_path: None,
+            strategies_path: None,
+            log_dir: None,
         }
     }
+}
+
+fn parse_optional_path(value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
 impl AppSettings {
@@ -45,6 +61,9 @@ impl AppSettings {
                         settings.language = language;
                     }
                 }
+                "engine_path" => settings.engine_path = parse_optional_path(value),
+                "strategies_path" => settings.strategies_path = parse_optional_path(value),
+                "log_dir" => settings.log_dir = parse_optional_path(value),
                 _ => {}
             }
         }
@@ -53,12 +72,22 @@ impl AppSettings {
 
     /// Serializes the settings file.
     pub fn render(&self) -> String {
-        format!(
+        let mut text = format!(
             "close_to_tray = {}\ntg_autostart = {}\nlanguage = {}\n",
             self.close_to_tray,
             self.tg_autostart,
             self.language.code()
-        )
+        );
+        for (key, value) in [
+            ("engine_path", &self.engine_path),
+            ("strategies_path", &self.strategies_path),
+            ("log_dir", &self.log_dir),
+        ] {
+            if let Some(path) = value {
+                text.push_str(&format!("{key} = {}\n", path.display()));
+            }
+        }
+        text
     }
 }
 
@@ -124,8 +153,8 @@ impl SettingsCategory {
                 "Запуск приложения и Telegram-прокси вместе с системой",
             ),
             Self::Paths => language.pick(
-                "Open the engine and strategy folders",
-                "Открыть папки движка и стратегий",
+                "Engine, strategy and log locations",
+                "Расположение движка, стратегий и логов",
             ),
         }
     }

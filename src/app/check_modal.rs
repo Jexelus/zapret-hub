@@ -17,12 +17,36 @@ impl ZapretHub {
         let probes = self.sandbox_probes.get(&id).cloned().unwrap_or_default();
         let ok = probes.iter().filter(|probe| probe.status.is_ok()).count();
         let total = probes.len();
-        let failure = match self.sandbox_checks.get(&id) {
+        let state = self.sandbox_checks.get(&id);
+        let running = self.sandbox_busy && matches!(state, Some(CheckUi::Running));
+        let cancelled = matches!(state, Some(CheckUi::Cancelled));
+        let failure = match state {
             Some(CheckUi::Failed(message)) => Some(message.clone()),
             _ => None,
         };
-        let can_apply = total > 0 && failure.is_none() && !self.apply_busy;
+        let can_apply =
+            !running && !cancelled && total > 0 && failure.is_none() && !self.apply_busy;
         let apply_id = id.clone();
+        let cancel_running = running;
+        let (status_text, status_color) = if running {
+            (self.t("checking…", "проверка…").to_string(), muted)
+        } else if cancelled {
+            (self.t("cancelled", "отменено").to_string(), muted)
+        } else if total == 0 {
+            (self.no_probes_text(), cx.theme().danger)
+        } else {
+            (
+                match self.language {
+                    Language::English => format!("{ok}/{total} probes OK"),
+                    Language::Russian => format!("успешно {ok}/{total}"),
+                },
+                if ok == total {
+                    cx.theme().success
+                } else {
+                    cx.theme().danger
+                },
+            )
+        };
 
         div()
             .id("strategy-check-backdrop")
@@ -69,26 +93,7 @@ impl ZapretHub {
                                         .text_ellipsis(),
                                     )
                                     .child(
-                                        Label::new(if total == 0 {
-                                            self.no_probes_text()
-                                        } else {
-                                            match self.language {
-                                                Language::English => {
-                                                    format!("{ok}/{total} probes OK")
-                                                }
-                                                Language::Russian => {
-                                                    format!("успешно {ok}/{total}")
-                                                }
-                                            }
-                                        })
-                                        .text_xs()
-                                        .text_color(
-                                            if total > 0 && ok == total {
-                                                cx.theme().success
-                                            } else {
-                                                cx.theme().danger
-                                            },
-                                        ),
+                                        Label::new(status_text).text_xs().text_color(status_color),
                                     ),
                             ),
                     )
@@ -193,14 +198,24 @@ impl ZapretHub {
                                     .flex_shrink_0()
                                     .items_center()
                                     .gap_2()
-                                    .children(self.apply_busy.then(|| Spinner::new().small()))
+                                    .children(
+                                        (self.apply_busy || running)
+                                            .then(|| Spinner::new().small()),
+                                    )
                                     .child(
                                         Button::new("check-modal-cancel")
-                                            .label(self.t("Cancel", "Отмена"))
+                                            .label(if cancel_running {
+                                                self.t("Cancel check", "Отменить проверку")
+                                            } else {
+                                                self.t("Cancel", "Отмена")
+                                            })
                                             .small()
                                             .ghost()
                                             .disabled(self.apply_busy)
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                if cancel_running {
+                                                    this.cancel_sandbox(cx);
+                                                }
                                                 this.close_check_modal(cx)
                                             })),
                                     )

@@ -374,6 +374,7 @@ fn stream_command_captures_stderr_and_exit_status() {
 
     assert_eq!(lines, ["out"]);
     assert!(!outcome.success);
+    assert!(!outcome.cancelled);
     assert!(outcome.stderr.contains("err"));
 }
 
@@ -381,4 +382,97 @@ fn stream_command_captures_stderr_and_exit_status() {
 fn stream_command_reports_spawn_failures() {
     let error = stream_command("zapret-hub-definitely-missing-binary", &[], |_| {}).unwrap_err();
     assert!(error.contains("zapret-hub-definitely-missing-binary"));
+}
+
+#[test]
+fn cancel_token_is_shared_between_clones() {
+    let token = CancelToken::new();
+    let clone = token.clone();
+    assert!(!token.is_cancelled());
+    clone.cancel();
+    assert!(token.is_cancelled());
+    assert!(clone.is_cancelled());
+    token.reset();
+    assert!(!clone.is_cancelled());
+
+    let other = CancelToken::new();
+    clone.cancel();
+    assert!(!other.is_cancelled());
+}
+
+#[test]
+fn cancellable_stream_skips_spawn_when_already_cancelled() {
+    let token = CancelToken::new();
+    token.cancel();
+    let outcome =
+        stream_command_cancellable("zapret-hub-definitely-missing-binary", &[], &token, |_| {
+            panic!("no lines expected")
+        })
+        .unwrap();
+
+    assert!(outcome.cancelled);
+    assert!(!outcome.success);
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellable_stream_stops_the_process_when_cancelled_from_a_line() {
+    let token = CancelToken::new();
+    let trigger = token.clone();
+    let started = std::time::Instant::now();
+    let mut lines = Vec::new();
+    let outcome =
+        stream_command_cancellable("sh", &["-c", "printf 'one\\n'; sleep 30"], &token, |line| {
+            lines.push(line.to_string());
+            trigger.cancel();
+        })
+        .unwrap();
+
+    assert!(outcome.cancelled);
+    assert!(!outcome.success);
+    assert_eq!(lines, ["one"]);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "cancellation took {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellable_stream_stops_a_quiet_process_from_another_thread() {
+    let token = CancelToken::new();
+    let trigger = token.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        trigger.cancel();
+    });
+    let started = std::time::Instant::now();
+    let outcome = stream_command_cancellable("sh", &["-c", "sleep 30"], &token, |_| {}).unwrap();
+
+    assert!(outcome.cancelled);
+    assert!(!outcome.success);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "cancellation took {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellable_stream_keeps_working_without_cancellation() {
+    let token = CancelToken::new();
+    let mut lines = Vec::new();
+    let outcome = stream_command_cancellable(
+        "sh",
+        &["-c", "printf 'first\\n'; printf 'second\\n'"],
+        &token,
+        |line| lines.push(line.to_string()),
+    )
+    .unwrap();
+
+    assert!(!outcome.cancelled);
+    assert!(outcome.success);
+    assert_eq!(lines, ["first", "second"]);
 }

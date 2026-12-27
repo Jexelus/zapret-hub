@@ -45,6 +45,8 @@ pub(crate) enum SandboxEvent {
     Line(SandboxLine),
     /// The whole run failed before per-strategy results were produced.
     Failed(String),
+    /// The user cancelled the run.
+    Cancelled,
     /// No more events follow.
     Finished,
 }
@@ -53,13 +55,15 @@ pub(crate) enum SandboxEvent {
 ///
 /// Both check scripts already produce one result record per line while they
 /// work; forwarding those records lets the UI finish each strategy card
-/// independently instead of waiting for the whole batch.
+/// independently instead of waiting for the whole batch. Setting `cancel`
+/// stops the running check script and emits [`SandboxEvent::Cancelled`]
 pub(crate) fn run_sandbox_streaming(
     engine: Engine,
     strategies: Vec<Strategy>,
     targets: Vec<CheckTarget>,
     events: async_channel::Sender<SandboxEvent>,
     language: Language,
+    cancel: CancelToken,
 ) {
     let probes_per_strategy = targets
         .iter()
@@ -80,6 +84,7 @@ pub(crate) fn run_sandbox_streaming(
             probes_per_strategy,
             &events,
             language,
+            &cancel,
         )
     } else {
         run_linux_check_streaming(
@@ -89,12 +94,17 @@ pub(crate) fn run_sandbox_streaming(
             probes_per_strategy,
             &events,
             language,
+            &cancel,
         )
     };
-    if let Err(err) = result {
-        let _ = events.send_blocking(SandboxEvent::Failed(err));
+    if cancel.is_cancelled() {
+        let _ = events.send_blocking(SandboxEvent::Cancelled);
+    } else {
+        if let Err(err) = result {
+            let _ = events.send_blocking(SandboxEvent::Failed(err));
+        }
+        let _ = events.send_blocking(SandboxEvent::Finished);
     }
-    let _ = events.send_blocking(SandboxEvent::Finished);
 }
 
 fn run_linux_check_streaming(
@@ -104,7 +114,11 @@ fn run_linux_check_streaming(
     probes_per_strategy: usize,
     events: &async_channel::Sender<SandboxEvent>,
     language: Language,
+    cancel: &CancelToken,
 ) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let script = engine.check_dir().join("run-strategy.sh");
     if !script.is_file() {
         return Err(match language {
@@ -121,6 +135,10 @@ fn run_linux_check_streaming(
             return Err(err);
         }
     };
+    if cancel.is_cancelled() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
     let _ = events.send_blocking(SandboxEvent::Started {
         probes_per_strategy,
     });
@@ -136,7 +154,7 @@ fn run_linux_check_streaming(
         binary.as_str(),
         timeout.as_str(),
     ];
-    let result = stream_linux_privileged(&base, events, language);
+    let result = stream_linux_privileged(&base, events, language, cancel);
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
@@ -145,6 +163,7 @@ struct StreamOutcome {
     success: bool,
     saw_lines: bool,
     stderr: String,
+    cancelled: bool,
 }
 
 /// Tries passwordless sudo first, then falls back to pkexec when no result
@@ -153,25 +172,36 @@ fn stream_linux_privileged(
     base: &[&str],
     events: &async_channel::Sender<SandboxEvent>,
     language: Language,
+    cancel: &CancelToken,
 ) -> Result<(), String> {
     let mut sudo_args = Vec::with_capacity(base.len() + 1);
     sudo_args.push("-n");
     sudo_args.extend_from_slice(base);
 
-    let first = match stream_process("sudo", &sudo_args, events) {
+    let first = match stream_process("sudo", &sudo_args, events, cancel) {
         Ok(outcome) => outcome,
         Err(_) => {
-            return stream_process("pkexec", base, events)
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            return stream_process("pkexec", base, events, cancel)
                 .and_then(|outcome| check_stream(outcome, language));
         }
     };
+    if cancel.is_cancelled() || first.cancelled {
+        return Ok(());
+    }
     if first.success || first.saw_lines {
         return check_stream(first, language);
     }
-    stream_process("pkexec", base, events).and_then(|outcome| check_stream(outcome, language))
+    stream_process("pkexec", base, events, cancel)
+        .and_then(|outcome| check_stream(outcome, language))
 }
 
 fn check_stream(outcome: StreamOutcome, language: Language) -> Result<(), String> {
+    if outcome.cancelled {
+        return Ok(());
+    }
     if outcome.success || outcome.saw_lines {
         Ok(())
     } else {
@@ -189,9 +219,13 @@ fn stream_process(
     program: &str,
     args: &[&str],
     events: &async_channel::Sender<SandboxEvent>,
+    cancel: &CancelToken,
 ) -> Result<StreamOutcome, String> {
     let mut saw_lines = false;
-    let outcome = stream_command(program, args, |line| {
+    let outcome = stream_command_cancellable(program, args, cancel, |line| {
+        if cancel.is_cancelled() {
+            return;
+        }
         if let Some(parsed) = parse_sandbox_line(line) {
             saw_lines = true;
             let _ = events.send_blocking(SandboxEvent::Line(parsed));
@@ -201,6 +235,7 @@ fn stream_process(
         success: outcome.success,
         saw_lines,
         stderr: outcome.stderr,
+        cancelled: outcome.cancelled,
     })
 }
 
@@ -211,7 +246,11 @@ fn run_windows_check_streaming(
     probes_per_strategy: usize,
     events: &async_channel::Sender<SandboxEvent>,
     language: Language,
+    cancel: &CancelToken,
 ) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let script = engine.check_dir().join("run-strategy.ps1");
     if !script.is_file() {
         return Err(match language {
@@ -228,6 +267,10 @@ fn run_windows_check_streaming(
             return Err(err);
         }
     };
+    if cancel.is_cancelled() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
     let _ = events.send_blocking(SandboxEvent::Started {
         probes_per_strategy,
     });
@@ -243,7 +286,12 @@ fn run_windows_check_streaming(
     let mut offset = 0usize;
     let mut saw_lines = false;
     let mut saw_global = false;
+    let mut cancelled = false;
     loop {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
         for line in read_complete_result_lines(&results, &mut offset) {
             emit_stream_line(&line, events, &mut saw_lines, &mut saw_global);
         }
@@ -251,6 +299,16 @@ fn run_windows_check_streaming(
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+    if cancelled {
+        // The elevated PowerShell script cannot be signalled from here; let it
+        // restore the service and clean the temporary directory afterwards.
+        let cleanup_dir = dir.clone();
+        std::thread::spawn(move || {
+            let _ = worker.join();
+            let _ = std::fs::remove_dir_all(&cleanup_dir);
+        });
+        return Ok(());
     }
     for line in read_complete_result_lines(&results, &mut offset) {
         emit_stream_line(&line, events, &mut saw_lines, &mut saw_global);

@@ -50,6 +50,39 @@ fn linux_directories_prefer_xdg_then_home() {
 }
 
 #[test]
+fn user_paths_expand_a_leading_tilde() {
+    let linux = env_of(&[("HOME", "/home/u")]);
+    assert_eq!(
+        expand_user_path_on(Platform::Linux, Path::new("~"), &linux),
+        PathBuf::from("/home/u")
+    );
+    assert_eq!(
+        expand_user_path_on(Platform::Linux, Path::new("~/engines"), &linux),
+        PathBuf::from("/home/u/engines")
+    );
+    assert_eq!(
+        expand_user_path_on(Platform::Linux, Path::new("/opt/zapret2"), &linux),
+        PathBuf::from("/opt/zapret2")
+    );
+    assert_eq!(
+        expand_user_path_on(Platform::Linux, Path::new("~other/x"), &linux),
+        PathBuf::from("~other/x")
+    );
+
+    let windows = env_of(&[("USERPROFILE", r"C:\Users\u")]);
+    assert_eq!(
+        expand_user_path_on(Platform::Windows, Path::new(r"~\logs"), &windows),
+        PathBuf::from(r"C:\Users\u").join("logs")
+    );
+
+    let empty = env_of(&[("HOME", "")]);
+    assert_eq!(
+        expand_user_path_on(Platform::Linux, Path::new("~/logs"), &empty),
+        PathBuf::from("~/logs")
+    );
+}
+
+#[test]
 fn windows_directories_use_appdata_and_localappdata() {
     let appdata = r"C:\Users\u\AppData\Roaming";
     let local = r"C:\Users\u\AppData\Local";

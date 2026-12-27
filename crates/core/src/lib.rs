@@ -22,7 +22,9 @@
 //! - `checks` / `hosts` — target probes and host list files;
 //! - `settings` / `instance` / `tray` / `theme` — preferences, the single-instance
 //!   socket, the tray menu model and UI tabs;
-//! - `telegram` — the bundled MTProto proxy configuration.
+//! - `telegram` — the bundled MTProto proxy configuration;
+//! - `watchdog` — the timestamped diagnostic log with full backtraces and a
+//!   one-week retention limit.
 
 mod autostart;
 mod catalog;
@@ -47,6 +49,7 @@ mod telegram;
 mod theme;
 mod traffic;
 mod tray;
+mod watchdog;
 
 #[cfg(test)]
 mod tests;
@@ -74,6 +77,7 @@ pub use telegram::*;
 pub use theme::*;
 pub use traffic::*;
 pub use tray::*;
+pub use watchdog::*;
 
 pub(crate) use manifest::*;
 

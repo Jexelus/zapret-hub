@@ -78,6 +78,59 @@ fn merge_strategies_prefers_primary_and_keeps_unique_fallbacks() {
 }
 
 #[test]
+fn custom_strategies_dir_supports_direct_and_nested_layouts() {
+    let root = std::env::temp_dir().join(format!(
+        "zapret-hub-custom-strategies-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let direct = root.join("direct");
+    let nested = root.join("repo").join("strategies");
+    std::fs::create_dir_all(&direct).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        direct.join("one.strategy"),
+        "id = one\nname = One\nargs = --new\n",
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("two.strategy"),
+        "id = two\nname = Two\nargs = --new\n",
+    )
+    .unwrap();
+
+    let direct_ids: Vec<String> = load_custom_strategies(&direct)
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    assert_eq!(direct_ids, ["one"]);
+
+    let nested_ids: Vec<String> = load_custom_strategies(&root.join("repo"))
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    assert_eq!(nested_ids, ["two"]);
+    assert!(load_custom_strategies(&root.join("missing")).is_empty());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn merge_custom_strategies_prefers_custom_presets() {
+    let mut custom = strategy("tls");
+    custom.args = "--custom".to_string();
+    let merged = merge_custom_strategies(
+        Platform::Linux,
+        vec![custom, strategy("only-custom")],
+        vec![strategy("tls"), strategy("bundled")],
+        vec![strategy("tls"), strategy("repo")],
+    );
+    let ids: Vec<&str> = merged.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, vec!["tls", "only-custom", "repo", "bundled"]);
+    assert_eq!(merged[0].args, "--custom");
+}
+
+#[test]
 fn merge_strategies_for_platform_prefers_bundled_on_windows() {
     let mut bundled = strategy("tls");
     bundled.args = "--wf-tcp-out=443 --new --name=bundled".to_string();

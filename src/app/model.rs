@@ -21,6 +21,7 @@ pub(crate) enum CheckUi {
     Running,
     Done { ok: usize, total: usize },
     Failed(String),
+    Cancelled,
 }
 
 pub(crate) fn shorten(text: &str, max: usize) -> String {

@@ -16,6 +16,7 @@ impl ZapretHub {
         if self.service_busy {
             return;
         }
+        self.connection_watch.expect_change();
         self.service_busy = true;
         self.service_notice = Some(Notice {
             ok: true,
@@ -35,9 +36,16 @@ impl ZapretHub {
                 view.service_busy = false;
                 view.status = status;
                 let language = view.language;
+                let summary = outcome.summary(language);
+                if !outcome.success {
+                    view.watchdog.connection(
+                        &format!("service {} failed: {}", action.verb(), outcome.service),
+                        &format!("{} ({summary})", outcome.message),
+                    );
+                }
                 view.service_notice = Some(Notice {
                     ok: outcome.success,
-                    text: outcome.summary(language),
+                    text: summary,
                 });
                 view.sync_tray();
                 cx.notify();
@@ -80,6 +88,7 @@ impl ZapretHub {
 
             this.update(cx, |view, cx| {
                 view.check_busy = false;
+                view.log_target_check_failures(&rows);
                 view.check_rows = rows;
                 let language = view.language;
                 view.check_notice = Some(Notice {
@@ -94,6 +103,33 @@ impl ZapretHub {
         })
         .detach();
     }
+    /// Logs failed target probes so connection problems keep a full traceback.
+    fn log_target_check_failures(&self, rows: &[TargetRow]) {
+        for row in rows {
+            let mut failures = Vec::new();
+            for (protocol, status) in [
+                (CheckProtocol::Http11, row.http),
+                (CheckProtocol::Tls12, row.tls12),
+                (CheckProtocol::Tls13, row.tls13),
+            ] {
+                if let Some(status) = status
+                    && !status.is_ok()
+                {
+                    failures.push(format!("{}={}", protocol.label(), status.label()));
+                }
+            }
+            if matches!(row.ping, Some(PingStatus::Timeout)) {
+                failures.push("PING=timeout".to_string());
+            }
+            if !failures.is_empty() {
+                self.watchdog.connection(
+                    &format!("target check failed: {}", row.name),
+                    &failures.join(", "),
+                );
+            }
+        }
+    }
+
     pub(crate) fn render_traffic(&self, cx: &mut Context<Self>) -> AnyElement {
         let latest = self.traffic.latest().copied().unwrap_or_default();
         let window_secs = REFRESH_INTERVAL.as_secs() * TRAFFIC_HISTORY_LEN as u64;
@@ -268,6 +304,7 @@ impl ZapretHub {
         cx.notify();
 
         let language = self.language;
+        let engine_path = self.engine_path.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -277,7 +314,7 @@ impl ZapretHub {
                         env!("CARGO_PKG_VERSION"),
                         &engine_download_root(),
                     )?;
-                    let engine = Engine::discover();
+                    let engine = Engine::discover_with(engine_path.as_deref());
                     if !engine.root.join("engine.conf").is_file() {
                         return Err(match language {
                             Language::English => {
@@ -308,6 +345,8 @@ impl ZapretHub {
                         });
                     }
                     Err(err) => {
+                        view.watchdog
+                            .connection("engine bundle download failed", &err);
                         view.engine_download_notice = Some(Notice {
                             ok: false,
                             text: err,
@@ -322,16 +361,29 @@ impl ZapretHub {
     }
 
     /// Replaces the selected engine and reloads everything derived from it.
-    fn apply_engine(&mut self, engine: Engine) {
+    pub(crate) fn apply_engine(&mut self, engine: Engine) {
         self.engine = engine;
         self.bundled_strategies = load_strategies(&self.engine.strategy_dir());
         let cached_repo = strategy_repo_dir(&strategy_cache_root(), DEFAULT_STRATEGY_REPO);
         let repository_strategies = load_strategies(&strategy_repo_search_dir(&cached_repo));
-        self.strategies = merge_strategies_for_platform(
+        let custom_strategies = self
+            .strategies_path
+            .as_deref()
+            .map(load_custom_strategies)
+            .unwrap_or_default();
+        self.strategies = merge_custom_strategies(
             self.engine.platform,
+            custom_strategies,
             self.bundled_strategies.clone(),
             repository_strategies,
         );
+        if self
+            .selected_strategy
+            .as_deref()
+            .is_some_and(|id| !self.strategies.iter().any(|strategy| strategy.id == id))
+        {
+            self.selected_strategy = None;
+        }
         self.active_strategy = read_active_strategy(&self.engine, &self.strategies);
         self.check_targets = load_check_targets(&self.engine);
         self.check_rows = self
@@ -516,6 +568,7 @@ impl ZapretHub {
                         });
                     }
                     Err(err) => {
+                        view.watchdog.connection("zapret installation failed", &err);
                         view.install_notice = Some(Notice {
                             ok: false,
                             text: err,

@@ -74,6 +74,26 @@ pub fn merge_strategies_for_platform(
     }
 }
 
+/// Loads strategies from a user-selected directory.
+///
+/// Both a folder containing `*.strategy` files directly and a repository-style
+/// folder with a `strategies/` subdirectory are accepted.
+pub fn load_custom_strategies(dir: &Path) -> Vec<Strategy> {
+    load_strategies(&strategy_repo_search_dir(dir))
+}
+
+/// Merges presets with custom strategies taking priority over both the bundled
+/// engine presets and the cached repository.
+pub fn merge_custom_strategies(
+    platform: Platform,
+    custom: Vec<Strategy>,
+    bundled: Vec<Strategy>,
+    repository: Vec<Strategy>,
+) -> Vec<Strategy> {
+    let base = merge_strategies_for_platform(platform, bundled, repository);
+    merge_strategies(custom, base)
+}
+
 /// Resolves the Linux directory where strategy repositories are cached.
 ///
 /// Takes the environment values explicitly so the resolution stays testable.

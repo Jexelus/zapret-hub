@@ -26,3 +26,4 @@ mod strategy;
 mod telegram;
 mod theme;
 mod traffic;
+mod watchdog;

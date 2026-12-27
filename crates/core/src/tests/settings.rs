@@ -41,6 +41,9 @@ fn settings_roundtrip_and_defaults() {
         close_to_tray: false,
         tg_autostart: true,
         language: Language::Russian,
+        engine_path: None,
+        strategies_path: None,
+        log_dir: None,
     };
     write_settings(&path, &settings).unwrap();
     assert_eq!(read_settings(&path), settings);
@@ -53,6 +56,37 @@ fn settings_roundtrip_and_defaults() {
         AppSettings::default()
     );
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn settings_paths_are_parsed_rendered_and_reset() {
+    assert_eq!(AppSettings::default().engine_path, None);
+    assert_eq!(AppSettings::default().strategies_path, None);
+    assert_eq!(AppSettings::default().log_dir, None);
+
+    let parsed = AppSettings::parse(
+        "engine_path = /opt/custom/engines\n\
+         strategies_path = /home/user/my=strategies\n\
+         log_dir = /var/log/zapret hub\n",
+    );
+    assert_eq!(
+        parsed.engine_path,
+        Some(PathBuf::from("/opt/custom/engines"))
+    );
+    assert_eq!(
+        parsed.strategies_path,
+        Some(PathBuf::from("/home/user/my=strategies"))
+    );
+    assert_eq!(parsed.log_dir, Some(PathBuf::from("/var/log/zapret hub")));
+
+    let rendered = parsed.render();
+    assert!(rendered.contains("engine_path = /opt/custom/engines\n"));
+    assert!(rendered.contains("strategies_path = /home/user/my=strategies\n"));
+    assert!(rendered.contains("log_dir = /var/log/zapret hub\n"));
+    assert_eq!(AppSettings::parse(&rendered), parsed);
+
+    let cleared = AppSettings::parse("engine_path = \nstrategies_path =\nlog_dir = \n");
+    assert_eq!(cleared, AppSettings::default());
 }
 
 #[cfg(unix)]

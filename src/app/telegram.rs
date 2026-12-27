@@ -9,6 +9,10 @@ impl ZapretHub {
         if let Some(pid) = self.tg_external_pid {
             if !tg_pid_alive(pid) {
                 self.tg_external_pid = None;
+                self.watchdog.connection(
+                    "telegram proxy connection lost",
+                    &format!("external proxy pid {pid} is no longer running"),
+                );
                 self.tg_notice = Some(Notice {
                     ok: true,
                     text: self
@@ -23,6 +27,10 @@ impl ZapretHub {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     self.tg_child = None;
+                    self.watchdog.connection(
+                        "telegram proxy exited unexpectedly",
+                        &format!("proxy process exited with {status}"),
+                    );
                     let language = self.language;
                     self.tg_notice = Some(Notice {
                         ok: status.success(),
@@ -37,6 +45,8 @@ impl ZapretHub {
                 Ok(None) => {}
                 Err(err) => {
                     self.tg_child = None;
+                    self.watchdog
+                        .connection("telegram proxy status check failed", &err.to_string());
                     self.tg_notice = Some(Notice {
                         ok: false,
                         text: err.to_string(),
@@ -82,6 +92,10 @@ impl ZapretHub {
             self.tg_venv.as_deref(),
             &self.tg_config,
         ) else {
+            self.watchdog.connection(
+                "telegram proxy cannot start",
+                "the proxy binary or Python environment is unavailable",
+            );
             self.tg_notice = Some(Notice {
                 ok: false,
                 text: self
@@ -140,6 +154,8 @@ impl ZapretHub {
                 });
             }
             Err(err) => {
+                self.watchdog
+                    .connection("telegram proxy failed to start", &err.to_string());
                 let language = self.language;
                 self.tg_notice = Some(Notice {
                     ok: false,
@@ -158,6 +174,12 @@ impl ZapretHub {
     pub(crate) fn stop_tg_proxy(&mut self, cx: &mut Context<Self>) {
         if let Some(pid) = self.tg_external_pid.take() {
             let stopped = terminate_tg_pid(pid);
+            if !stopped {
+                self.watchdog.connection(
+                    "telegram proxy failed to stop",
+                    &format!("cannot stop proxy pid {pid}"),
+                );
+            }
             let language = self.language;
             self.tg_notice = Some(Notice {
                 ok: stopped,
@@ -354,10 +376,14 @@ impl ZapretHub {
                                 .to_string(),
                         }
                     }
-                    Err(err) => Notice {
-                        ok: false,
-                        text: err,
-                    },
+                    Err(err) => {
+                        view.watchdog
+                            .connection("telegram proxy setup failed", &err);
+                        Notice {
+                            ok: false,
+                            text: err,
+                        }
+                    }
                 });
                 cx.notify();
             })

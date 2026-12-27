@@ -146,6 +146,44 @@ fn engine_discover_from_finds_selected_engine() {
 }
 
 #[test]
+fn engine_discover_from_custom_path_accepts_engine_dir_and_root() {
+    let root = std::env::temp_dir().join(format!(
+        "zapret-hub-custom-engine-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let direct = root.join("direct");
+    let nested = root.join("root").join("chosen");
+    std::fs::create_dir_all(&direct).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        direct.join("engine.conf"),
+        "id = direct\nservice = direct-service\nprocess = directd\nbinary = bin/directd\n",
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("engine.conf"),
+        "id = chosen\nservice = chosen-service\nprocess = chosend\nbinary = bin/chosend\n",
+    )
+    .unwrap();
+
+    let engine = Engine::discover_from_path_for(&direct, "ignored").unwrap();
+    assert_eq!(engine.id, "direct");
+    assert_eq!(engine.root, direct);
+
+    let engine = Engine::discover_from_path_for(&root.join("root"), "chosen").unwrap();
+    assert_eq!(engine.id, "chosen");
+    assert_eq!(engine.root, nested);
+
+    // An unknown id still resolves the first engine directory with a manifest.
+    let engine = Engine::discover_from_path_for(&root.join("root"), "missing").unwrap();
+    assert_eq!(engine.id, "chosen");
+
+    assert!(Engine::discover_from_path_for(&root.join("absent"), "chosen").is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn probe_uses_engine_fields() {
     let engine = Engine {
         id: "custom".into(),

@@ -29,6 +29,7 @@ impl ZapretHub {
         cx.notify();
 
         let dest = strategy_repo_dir(&strategy_cache_root(), &url);
+        let log_url = url.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -41,7 +42,13 @@ impl ZapretHub {
                 match result {
                     Ok(remote) => {
                         let count = remote.len();
-                        view.strategies = merge_strategies(remote, view.bundled_strategies.clone());
+                        let custom_strategies = view
+                            .strategies_path
+                            .as_deref()
+                            .map(load_custom_strategies)
+                            .unwrap_or_default();
+                        let base = merge_strategies(remote, view.bundled_strategies.clone());
+                        view.strategies = merge_strategies(custom_strategies, base);
                         let ids: Vec<String> =
                             view.strategies.iter().map(|s| s.id.clone()).collect();
                         view.sandbox_checks.retain(|id, _| ids.contains(id));
@@ -61,6 +68,10 @@ impl ZapretHub {
                         });
                     }
                     Err(err) => {
+                        view.watchdog.connection(
+                            "strategy repository fetch failed",
+                            &format!("url={log_url} error={err}"),
+                        );
                         view.strategy_notice = Some(Notice {
                             ok: false,
                             text: err,
@@ -99,6 +110,28 @@ impl ZapretHub {
         self.run_sandbox(self.strategies.clone(), false, cx);
     }
 
+    /// Requests cancellation of the running strategy check, either a single
+    /// preset or the whole batch.
+    pub(crate) fn cancel_sandbox(&mut self, cx: &mut Context<Self>) {
+        if !self.sandbox_busy {
+            return;
+        }
+        self.sandbox_cancel.cancel();
+        // Ignore events still in flight from the cancelled run.
+        self.sandbox_generation = self.sandbox_generation.wrapping_add(1);
+        for state in self.sandbox_checks.values_mut() {
+            if matches!(state, CheckUi::Running) {
+                *state = CheckUi::Cancelled;
+            }
+        }
+        self.sandbox_busy = false;
+        self.sandbox_notice = Some(Notice {
+            ok: true,
+            text: self.t("Check cancelled", "Проверка отменена").to_string(),
+        });
+        cx.notify();
+    }
+
     pub(crate) fn run_sandbox(
         &mut self,
         strategies: Vec<Strategy>,
@@ -109,7 +142,10 @@ impl ZapretHub {
             return;
         }
 
-        self.check_modal = None;
+        let cancel = CancelToken::new();
+        self.sandbox_cancel = cancel.clone();
+        self.sandbox_generation = self.sandbox_generation.wrapping_add(1);
+        let generation = self.sandbox_generation;
         self.apply_notice = None;
         self.sandbox_busy = true;
         for strategy in &strategies {
@@ -124,6 +160,9 @@ impl ZapretHub {
         } else {
             None
         };
+        // Single checks open the modal immediately so the live probe list has
+        // its own cancel button while the script is running.
+        self.check_modal = modal_id.clone();
         self.sandbox_notice = Some(Notice {
             ok: true,
             text: match self.language {
@@ -158,7 +197,7 @@ impl ZapretHub {
         let language = self.language;
         let (events, receiver) = async_channel::unbounded::<SandboxEvent>();
         std::thread::spawn(move || {
-            run_sandbox_streaming(engine, strategies, targets, events, language)
+            run_sandbox_streaming(engine, strategies, targets, events, language, cancel)
         });
 
         cx.spawn(async move |this, cx| {
@@ -173,6 +212,9 @@ impl ZapretHub {
                 }
                 let done = this
                     .update(cx, |view, cx| {
+                        if view.sandbox_generation != generation {
+                            return true;
+                        }
                         let done = view.apply_sandbox_event(
                             event,
                             probes_per_strategy,
@@ -190,7 +232,14 @@ impl ZapretHub {
             }
             if !finished {
                 this.update(cx, |view, cx| {
+                    if view.sandbox_generation != generation {
+                        return;
+                    }
                     view.sandbox_busy = false;
+                    view.watchdog.check(
+                        "strategy check stopped unexpectedly",
+                        "the check event stream closed without a final event",
+                    );
                     view.sandbox_notice = Some(Notice {
                         ok: false,
                         text: view
@@ -222,7 +271,7 @@ impl ZapretHub {
                 let id = probe.strategy_id.clone();
                 if matches!(
                     self.sandbox_checks.get(&id),
-                    Some(CheckUi::Done { .. } | CheckUi::Failed(_))
+                    Some(CheckUi::Done { .. } | CheckUi::Failed(_) | CheckUi::Cancelled)
                 ) {
                     return false;
                 }
@@ -246,7 +295,10 @@ impl ZapretHub {
             }) => {
                 if strategy_id == "*" {
                     for id in requested {
-                        if !matches!(self.sandbox_checks.get(id), Some(CheckUi::Done { .. })) {
+                        if !matches!(
+                            self.sandbox_checks.get(id),
+                            Some(CheckUi::Done { .. } | CheckUi::Cancelled)
+                        ) {
                             self.sandbox_checks
                                 .insert(id.clone(), CheckUi::Failed(shorten(&message, 140)));
                         }
@@ -263,7 +315,10 @@ impl ZapretHub {
             }
             SandboxEvent::Failed(message) => {
                 for id in requested {
-                    if !matches!(self.sandbox_checks.get(id), Some(CheckUi::Done { .. })) {
+                    if !matches!(
+                        self.sandbox_checks.get(id),
+                        Some(CheckUi::Done { .. } | CheckUi::Cancelled)
+                    ) {
                         self.sandbox_checks
                             .insert(id.clone(), CheckUi::Failed(shorten(&message, 140)));
                     }
@@ -273,11 +328,24 @@ impl ZapretHub {
                     text: shorten(&message, 240),
                 });
             }
+            SandboxEvent::Cancelled => {
+                for id in requested {
+                    if matches!(self.sandbox_checks.get(id), Some(CheckUi::Running)) {
+                        self.sandbox_checks.insert(id.clone(), CheckUi::Cancelled);
+                    }
+                }
+                self.sandbox_busy = false;
+                self.sandbox_notice = Some(Notice {
+                    ok: true,
+                    text: self.t("Check cancelled", "Проверка отменена").to_string(),
+                });
+                return true;
+            }
             SandboxEvent::Finished => {
                 for id in requested {
                     if matches!(
                         self.sandbox_checks.get(id),
-                        Some(CheckUi::Done { .. } | CheckUi::Failed(_))
+                        Some(CheckUi::Done { .. } | CheckUi::Failed(_) | CheckUi::Cancelled)
                     ) {
                         continue;
                     }
@@ -304,6 +372,17 @@ impl ZapretHub {
                         ok_total += probes.iter().filter(|probe| probe.status.is_ok()).count();
                         total += probes.len();
                     }
+                }
+                let failures: Vec<String> = requested
+                    .iter()
+                    .filter_map(|id| match self.sandbox_checks.get(id) {
+                        Some(CheckUi::Failed(message)) => Some(format!("{id}: {message}")),
+                        _ => None,
+                    })
+                    .collect();
+                if !failures.is_empty() {
+                    self.watchdog
+                        .check("strategy check failed", &failures.join("\n"));
                 }
                 if !self
                     .sandbox_notice
@@ -346,7 +425,7 @@ impl ZapretHub {
             .filter(|id| {
                 matches!(
                     self.sandbox_checks.get(*id),
-                    Some(CheckUi::Done { .. } | CheckUi::Failed(_))
+                    Some(CheckUi::Done { .. } | CheckUi::Failed(_) | CheckUi::Cancelled)
                 )
             })
             .count();
@@ -416,6 +495,7 @@ impl ZapretHub {
             return;
         };
 
+        self.connection_watch.expect_change();
         self.apply_busy = true;
         self.apply_target = Some(id.to_string());
         let progress = Notice {
@@ -438,6 +518,7 @@ impl ZapretHub {
 
         let engine = self.engine.clone();
         let language = self.language;
+        let log_id = id.to_string();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(
@@ -466,6 +547,8 @@ impl ZapretHub {
                         view.sync_tray();
                     }
                     Err(err) => {
+                        view.watchdog
+                            .check(&format!("apply strategy failed: {log_id}"), &err);
                         let message = shorten(&err, 240);
                         if view.check_modal.is_none() {
                             view.sandbox_notice = Some(Notice {
@@ -568,15 +651,30 @@ impl ZapretHub {
                             ),
                     )
                     .child(
-                        Button::new("check-all")
-                            .label(if self.sandbox_busy {
-                                self.t("Checking…", "Проверка…")
-                            } else {
-                                self.t("Check all", "Проверить все")
-                            })
-                            .secondary()
-                            .disabled(self.sandbox_busy || self.apply_busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.check_all_strategies(cx))),
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("check-all")
+                                    .label(if self.sandbox_busy {
+                                        self.t("Checking…", "Проверка…")
+                                    } else {
+                                        self.t("Check all", "Проверить все")
+                                    })
+                                    .secondary()
+                                    .disabled(self.sandbox_busy || self.apply_busy)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.check_all_strategies(cx)),
+                                    ),
+                            )
+                            .children(self.sandbox_busy.then(|| {
+                                Button::new("cancel-all-checks")
+                                    .label(self.t("Cancel", "Отмена"))
+                                    .secondary()
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_sandbox(cx)))
+                            })),
                     ),
             )
             .children(self.sandbox_notice.iter().map(|notice| {
@@ -756,8 +854,13 @@ impl ZapretHub {
             }
             Some(CheckUi::Done { ok, total }) => (format!("{ok}/{total} OK"), cx.theme().danger),
             Some(CheckUi::Failed(_)) => (self.t("failed", "ошибка").to_string(), cx.theme().danger),
+            Some(CheckUi::Cancelled) => (self.t("cancelled", "отменено").to_string(), muted),
             None => ("—".to_string(), muted),
         };
+        let running = matches!(
+            self.sandbox_checks.get(&strategy.id),
+            Some(CheckUi::Running)
+        ) && self.sandbox_busy;
         let failure = match self.sandbox_checks.get(&strategy.id) {
             Some(CheckUi::Failed(message)) => Some(shorten(message, 110)),
             _ => None,
@@ -833,16 +936,24 @@ impl ZapretHub {
                     .items_center()
                     .justify_end()
                     .gap_2()
-                    .child(
+                    .child(if running {
+                        Button::new(format!("cancel-check-{}", strategy.id))
+                            .label(self.t("Cancel", "Отмена"))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_sandbox(cx)))
+                    } else {
                         Button::new(format!("check-{}", strategy.id))
                             .label(self.t("Check", "Проверить"))
                             .small()
                             .ghost()
                             .disabled(self.sandbox_busy || self.apply_busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.check_strategy(&check_id, cx)
-                            })),
-                    )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.check_strategy(&check_id, cx)
+                                }),
+                            )
+                    })
                     .child(
                         Button::new(format!("switch-{}", strategy.id))
                             .label(if applying {

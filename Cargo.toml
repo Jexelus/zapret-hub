@@ -34,4 +34,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [profile.release]
-strip = "symbols"
+# Keep symbols so watchdog backtraces contain function names.
+strip = "none"

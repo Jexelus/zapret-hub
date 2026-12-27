@@ -58,6 +58,33 @@ pub fn data_dir_on(platform: Platform, env: Env) -> Option<PathBuf> {
     Some(base.join("zapret-hub"))
 }
 
+/// Expands a leading `~` using the current user's home directory.
+///
+/// Paths without a leading `~` (or without a home directory in the
+/// environment) are returned unchanged.
+pub fn expand_user_path(path: &Path) -> PathBuf {
+    expand_user_path_on(Platform::current(), path, &env)
+}
+
+/// [`expand_user_path`] for an explicit platform and environment.
+pub fn expand_user_path_on(platform: Platform, path: &Path, env: Env) -> PathBuf {
+    let text = path.to_string_lossy();
+    let home = match platform {
+        Platform::Linux => non_empty(env("HOME")),
+        Platform::Windows => non_empty(env("USERPROFILE")),
+    };
+    let Some(home) = home else {
+        return path.to_path_buf();
+    };
+    if text == "~" {
+        return home;
+    }
+    match text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+        Some(rest) => home.join(rest),
+        None => path.to_path_buf(),
+    }
+}
+
 /// Resolves [`cache_dir`] for an explicit platform and environment.
 pub fn cache_dir_on(platform: Platform, env: Env) -> Option<PathBuf> {
     let base = match platform {

@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::prelude::*;
 use crate::*;
@@ -87,6 +88,37 @@ impl CommandRunner for SystemCommands {
     }
 }
 
+/// Shared cancellation flag for long-running checks.
+///
+/// Clones point at the same flag, so the UI can request cancellation while a
+/// background thread waits for the running check to finish.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// Creates a fresh, non-cancelled token.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Requests cancellation.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether cancellation was requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Clears the flag so the token can be reused.
+    pub fn reset(&self) {
+        self.cancelled.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Result of a command whose stdout was consumed line by line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StreamedCommand {
@@ -94,6 +126,8 @@ pub struct StreamedCommand {
     pub success: bool,
     /// Everything the process wrote to stderr.
     pub stderr: String,
+    /// Whether the process was stopped by a [`CancelToken`].
+    pub cancelled: bool,
 }
 
 /// Runs `program` and calls `on_line` for every complete stdout line.
@@ -105,6 +139,37 @@ pub struct StreamedCommand {
 pub fn stream_command<F>(
     program: &str,
     args: &[&str],
+    on_line: F,
+) -> Result<StreamedCommand, String>
+where
+    F: FnMut(&str),
+{
+    stream_command_inner(program, args, None, on_line)
+}
+
+/// Like [`stream_command`], but stops the command when `cancel` is set.
+///
+/// Cancellation is checked between output lines and at least every 25 ms, so a
+/// long-running check script can be stopped even while it is quiet. The child
+/// is started in its own process group on Unix; cancellation sends `SIGTERM` to
+/// that group first, giving the check script's `trap cleanup` a chance to
+/// remove its network namespace, and only then falls back to `Child::kill`.
+pub fn stream_command_cancellable<F>(
+    program: &str,
+    args: &[&str],
+    cancel: &CancelToken,
+    on_line: F,
+) -> Result<StreamedCommand, String>
+where
+    F: FnMut(&str),
+{
+    stream_command_inner(program, args, Some(cancel), on_line)
+}
+
+fn stream_command_inner<F>(
+    program: &str,
+    args: &[&str],
+    cancel: Option<&CancelToken>,
     mut on_line: F,
 ) -> Result<StreamedCommand, String>
 where
@@ -112,13 +177,27 @@ where
 {
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
 
-    let mut child = quiet_command(program)
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Ok(StreamedCommand {
+            cancelled: true,
+            ..Default::default()
+        });
+    }
+
+    let mut command = quiet_command(program);
+    command
         .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("{program}: {err}"))?;
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    if cancel.is_some() {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|err| format!("{program}: {err}"))?;
+    let pid = child.id();
 
     let stderr = child.stderr.take();
     let stderr_reader = std::thread::spawn(move || {
@@ -129,17 +208,76 @@ where
         text
     });
 
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            on_line(&line);
+    let stdout = child.stdout.take();
+    let (line_sender, line_receiver) = channel::<String>();
+    let stdout_reader = std::thread::spawn(move || {
+        if let Some(stdout) = stdout {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line_sender.send(line).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut cancelled = false;
+    loop {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            cancelled = true;
+            break;
+        }
+        match line_receiver.recv_timeout(Duration::from_millis(25)) {
+            Ok(line) => on_line(&line),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 
+    if cancelled {
+        terminate_process_group(&mut child, pid);
+    }
+    drop(line_receiver);
+    let stderr = if cancelled {
+        // Do not block cancellation on a descendant that may still hold the
+        // pipe open; the reader threads exit on EOF if that ever happens.
+        String::new()
+    } else {
+        let _ = stdout_reader.join();
+        stderr_reader.join().unwrap_or_default()
+    };
+
     let status = child.wait().map_err(|err| format!("{program}: {err}"))?;
     Ok(StreamedCommand {
-        success: status.success(),
-        stderr: stderr_reader.join().unwrap_or_default(),
+        success: status.success() && !cancelled,
+        stderr,
+        cancelled,
     })
+}
+
+/// Sends `SIGTERM` to the child process group on Unix and waits briefly for the
+/// script to clean up before falling back to a hard kill.
+fn terminate_process_group(child: &mut std::process::Child, pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: the child was spawned in its own process group, so a negative
+        // pid addresses only that child and its descendants.
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGTERM);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
+    let _ = child.kill();
 }
 
 /// Result of running a command that reports success separately from output.

@@ -180,13 +180,49 @@ impl Engine {
     /// `$ZAPRET_HUB_ENGINE_DIR`, next to the executable, and finally in the
     /// source tree. Falls back to [`Self::system_default`].
     pub fn discover() -> Self {
-        let selected = std::env::var("ZAPRET_HUB_ENGINE")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| Platform::current().default_engine_id().to_string());
+        Self::discover_with(None)
+    }
 
+    /// [`Self::discover`] with an optional custom directory checked first.
+    ///
+    /// The custom directory may either be an engine directory containing
+    /// `engine.conf` or an engines root with one directory per engine. When
+    /// nothing is found there the usual automatic discovery runs.
+    pub fn discover_with(custom_root: Option<&Path>) -> Self {
+        let selected = selected_engine_id();
+        if let Some(root) = custom_root
+            && let Some(engine) = Self::discover_from_path_for(root, &selected)
+        {
+            return engine;
+        }
         Self::discover_from(&Self::bundle_roots(), &selected).unwrap_or_else(Self::system_default)
+    }
+
+    /// Loads an engine from a user-selected directory using the default engine
+    /// id for the platform or `ZAPRET_HUB_ENGINE`.
+    pub fn discover_from_path(root: &Path) -> Option<Self> {
+        Self::discover_from_path_for(root, &selected_engine_id())
+    }
+
+    /// [`Self::discover_from_path`] with an explicit selected engine id.
+    ///
+    /// A directory with its own `engine.conf` wins; otherwise `<root>/<id>` is
+    /// tried, followed by the first sorted subdirectory with a manifest.
+    pub fn discover_from_path_for(root: &Path, selected_id: &str) -> Option<Self> {
+        if root.join("engine.conf").is_file() {
+            return Self::load_from_dir(root);
+        }
+        if let Some(engine) = Self::load_from_dir(&root.join(selected_id)) {
+            return Some(engine);
+        }
+        let mut candidates: Vec<PathBuf> = std::fs::read_dir(root)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.join("engine.conf").is_file())
+            .collect();
+        candidates.sort();
+        candidates.iter().find_map(|path| Self::load_from_dir(path))
     }
 
     pub(crate) fn bundle_roots() -> Vec<PathBuf> {
@@ -213,4 +249,12 @@ impl Engine {
         roots.push(engine_download_bundle_root());
         roots
     }
+}
+
+fn selected_engine_id() -> String {
+    std::env::var("ZAPRET_HUB_ENGINE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| Platform::current().default_engine_id().to_string())
 }

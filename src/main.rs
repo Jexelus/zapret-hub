@@ -8,8 +8,52 @@ use std::sync::{Arc, Mutex};
 
 use app::ZapretHub;
 use gpui_kit::*;
-use zapret_hub_core::{InstanceAcquire, InstanceListener, TrayAction, TrayState};
+use zapret_hub_core::{
+    InstanceAcquire, InstanceListener, TrayAction, TrayState, Watchdog, WatchdogKind,
+    read_settings, settings_path,
+};
+
+fn install_panic_hook(watchdog: Watchdog) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let location = info
+            .location()
+            .map(|location| {
+                format!(
+                    "{}:{}:{}",
+                    location.file(),
+                    location.line(),
+                    location.column()
+                )
+            })
+            .unwrap_or_else(|| "unknown location".to_string());
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|message| (*message).to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".to_string());
+        let _ = watchdog.record(
+            WatchdogKind::Panic,
+            &format!("panic at {location}"),
+            &message,
+        );
+        previous(info);
+    }));
+}
+
 fn main() {
+    let settings = settings_path()
+        .as_deref()
+        .map(read_settings)
+        .unwrap_or_default();
+    let watchdog = Watchdog::for_log_dir(settings.log_dir.as_deref());
+    watchdog.lifecycle(
+        "watchdog started",
+        concat!("zapret-hub ", env!("CARGO_PKG_VERSION")),
+    );
+    install_panic_hook(watchdog.clone());
+
     let instance = match InstanceListener::acquire_default() {
         Ok(InstanceAcquire::Primary(listener)) => Some(listener),
         Ok(InstanceAcquire::Secondary) => return,
@@ -71,6 +115,7 @@ fn main() {
                         tray_state,
                         tray_available,
                         tray_updates,
+                        watchdog,
                     )
                 })
             })

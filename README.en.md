@@ -60,11 +60,13 @@ The **Strategies** tab shows one card per preset:
   [`Jexelus/zapret-hub-strategies`](https://github.com/Jexelus/zapret-hub-strategies)
   by default and updates the set in the user cache;
 - every card has its own **Check** button that runs the preset against the target
-  endpoints in an isolated network namespace. The result opens a modal with
-  every probe, whose **Switch to strategy** button installs the preset and
-  restarts the service. **Switch** on the card applies the preset directly,
-  without running a check. **Check all** runs the presets one after another and
-  updates each card as it goes;
+  endpoints in an isolated network namespace. The modal opens immediately and
+  shows probes as they arrive; **Switch to strategy** installs the preset and
+  restarts the service. While a check is running, **Check** on the card turns
+  into **Cancel** and the modal shows **Cancel check**. **Switch** on the card
+  applies the preset directly, without running a check. **Check all** runs the
+  presets one after another and updates each card as it goes; a **Cancel**
+  button appears next to it during the batch and stops the whole run;
 - clicking a card shows its fully expanded `nfqws2` options.
 
 The **Hosts** tab lists the host and IP list files used by the strategy presets
@@ -136,10 +138,26 @@ when the window is closed). **Startup** groups autostart: **Start with the
 system** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and
 `$XDG_CONFIG_HOME/autostart/zapret-hub.desktop` on Linux) and **Start Telegram
 proxy on launch** (starts the proxy together with the app; available only when
-app autostart is enabled). **Paths** has **Open** buttons for the engine folder
-and its strategies folder: before installation they point at the downloaded
-bundle, after **Install service** at the persistent installation
-(`C:\ProgramData\zapret` or `/opt/zapret2`).
+app autostart is enabled). **Paths** has **Open** buttons for the engine folder,
+the strategies folder and the watchdog log folder, and shows the full
+`/tmp/zapret-hub/watchdog.log` path. Custom locations can be entered here
+(**Apply**; an empty field or **Auto** restores automatic selection):
+
+- **Custom engine folder** — an engine directory with `engine.conf` or a root
+  containing engine directories; it is checked first while the automatic
+  locations remain fallbacks. Stored as `engine_path`;
+- **Custom strategies folder** — a folder with `*.strategy` files or a
+  repository-style folder with a `strategies/` subdirectory; its presets take
+  priority over bundled and cached repository presets. Stored as
+  `strategies_path`;
+- **Logs folder** — the directory where `watchdog.log` is written; changing it
+  immediately retargets the watchdog and the panic hook to
+  `<folder>/watchdog.log`. Stored as `log_dir` (default `/tmp/zapret-hub`).
+
+A leading `~` is expanded to the home directory. Before installation the
+engine and strategies folders point at the downloaded bundle, after **Install
+service** at the persistent installation (`C:\ProgramData\zapret` or
+`/opt/zapret2`).
 
 ## Run
 
@@ -358,6 +376,15 @@ and can take a few minutes. Each card updates as soon as its preset finishes, so
 results appear independently without waiting for the whole batch. The result on
 each card is the number of successful probes, for example `36/36 OK`.
 
+A check can be cancelled both for a single preset and for the whole batch:
+while **Check** is running, the card button becomes **Cancel**, the modal shows
+**Cancel check**, and **Check all** has a **Cancel** button next to it. Presets
+that already finished keep their results, while unfinished ones are marked as
+cancelled. On Linux the script receives `SIGTERM`, so its `trap cleanup` removes
+the network namespace, nftables rules and `nfqws2`; on Windows the elevated
+script cannot be signalled from outside and finishes restoring the service
+while the UI already shows the cancellation.
+
 Root is needed to create the namespace and the temporary nftables queue. The
 app tries passwordless `sudo -n` first and then `pkexec`; both are reported
 inline if they fail. The check script lives at
@@ -365,8 +392,8 @@ inline if they fail. The check script lives at
 
 ## Applying a strategy
 
-A single-strategy **Check** opens a modal with every probe result. **Switch to
-strategy** installs that preset:
+A single-strategy **Check** immediately opens a modal with a live probe list.
+**Switch to strategy** installs that preset:
 
 1. The app copies the engine runtime and writes the preset arguments expanded
    against a persistent directory next to the config
@@ -379,10 +406,31 @@ strategy** installs that preset:
 3. The script restarts the systemd unit. If the restart fails it restores the
    backup and restarts the previous configuration.
 
-The **Cancel** button closes the modal without touching the service. Each card
-also has a **Switch** button that applies the preset immediately, without a
-check. **Check all** does not open a modal; its per-card counters are updated as
-the batch progresses.
+The **Cancel** button closes the modal after a check (while a check is running
+it cancels it), without touching the service. Each card also has a **Switch**
+button that applies the preset immediately, without a check. **Check all** does
+not open a modal; its per-card counters are updated as the batch progresses.
+
+## Watchdog log
+
+Connection and check failures are written to `/tmp/zapret-hub/watchdog.log`
+(`%TEMP%\zapret-hub\watchdog.log` on Windows; the folder can be changed in
+**Settings → Paths**). Every entry has a UTC timestamp,
+a kind (`connection`, `check`, `panic` or `lifecycle`), context, details (stderr
+or the error message) and the full backtrace captured at the moment of the
+failure; symbols are kept in release builds so frame names stay readable.
+Recorded events include:
+
+- connection losses: the service disappearing between polls, an unexpected
+  Telegram proxy exit, and failures to start or stop the proxy or service;
+- check and test failures: failed target probes, failed strategy checks and
+  apply errors, strategy repository or engine download failures and install
+  errors;
+- uncaught panics, through an installed panic hook.
+
+The log is limited to one week: on every write (and at startup) blocks older
+than 7 days are dropped together with their backtrace. The file and its
+parent directory are created automatically.
 
 ## System tray and single instance
 
@@ -461,7 +509,11 @@ Traffic tests parse canned `/proc/net/dev` text; target-check tests parse canned
 curl and ping output; sandbox tests parse canned script output and prepare fake
 engine trees. Strategy parsing, service control, git caching, target parsing,
 status classification, the tray menu model, settings persistence and the
-single-instance socket are covered the same way.
+single-instance socket are covered the same way. Dedicated tests cover streamed
+command cancellation (`CancelToken`), the watchdog log (entry format, backtrace
+presence, pruning entries older than a week, service state transitions and
+retargeting the log directory), `~` expansion, and custom engine/strategies path
+discovery and priority.
 
 `cargo test --workspace` additionally builds and tests the GUI crate (compiles
 GPUI, so it is slow).
@@ -473,8 +525,8 @@ GPUI, so it is slow).
 - `src/app/` — the GPUI UI split by feature: `mod.rs` (state and constructor),
   `engine.rs`, `strategies.rs`, `hosts.rs`, `telegram.rs`, `settings.rs`,
   `shell.rs` (sidebar and `Render`), `tray_actions.rs`, `tasks.rs` (blocking
-  work), `hypr.rs` (Hyprland helpers), `check_modal.rs` (single-strategy result
-  modal) and `model.rs`; `prelude.rs` collects the shared imports.
+  work), `hypr.rs` (Hyprland helpers), `check_modal.rs` (strategy check modal)
+  and `model.rs`; `prelude.rs` collects the shared imports.
 - `src/tray/` — the system tray: `unix.rs` holds the StatusNotifierItem and
   DBusMenu adapters, `windows.rs` uses a native `Shell_NotifyIconW` icon with a
   Win32 popup menu.
@@ -482,7 +534,7 @@ GPUI, so it is slow).
   `platform`/`paths`/`engine`/`manifest`/`runtime`/`engine_bundle`,
   `command`/`status`/`traffic`,
   `strategy`/`catalog`/`sandbox`, `checks`/`hosts`, `settings`/`instance`/
-  `tray`/`theme`/`i18n`/`autostart`, `telegram` and `install`, with the unit tests split
+  `tray`/`theme`/`i18n`/`autostart`, `telegram`, `watchdog` and `install`, with the unit tests split
   across `tests/` by module (shared stubs live in `tests/common.rs`).
 - `engines/` — bundled DPI engines, their manifests, strategy presets, lists
   and check targets (default: `zapret2`, plus the Windows build in

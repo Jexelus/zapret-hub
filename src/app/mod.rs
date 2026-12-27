@@ -50,6 +50,12 @@ pub(crate) struct ZapretHub {
     pub(crate) bundled_strategies: Vec<Strategy>,
     pub(crate) selected_strategy: Option<String>,
     pub(crate) repo_url: Entity<InputState>,
+    pub(crate) engine_path: Option<PathBuf>,
+    pub(crate) strategies_path: Option<PathBuf>,
+    pub(crate) log_dir: Option<PathBuf>,
+    pub(crate) engine_path_input: Entity<InputState>,
+    pub(crate) strategies_path_input: Entity<InputState>,
+    pub(crate) log_dir_input: Entity<InputState>,
     pub(crate) service_busy: bool,
     pub(crate) service_notice: Option<Notice>,
     pub(crate) install_state: SystemInstall,
@@ -66,6 +72,8 @@ pub(crate) struct ZapretHub {
     pub(crate) sandbox_checks: HashMap<String, CheckUi>,
     pub(crate) sandbox_probes: HashMap<String, Vec<SandboxProbe>>,
     pub(crate) sandbox_busy: bool,
+    pub(crate) sandbox_cancel: CancelToken,
+    pub(crate) sandbox_generation: u64,
     pub(crate) sandbox_notice: Option<Notice>,
     pub(crate) check_modal: Option<String>,
     pub(crate) apply_busy: bool,
@@ -103,6 +111,8 @@ pub(crate) struct ZapretHub {
     pub(crate) tray_state: Arc<Mutex<TrayState>>,
     pub(crate) tray_updates: async_channel::Sender<()>,
     pub(crate) hidden_workspace: Arc<Mutex<Option<String>>>,
+    pub(crate) watchdog: Watchdog,
+    pub(crate) connection_watch: ConnectionWatch,
     pub(crate) window_handle: AnyWindowHandle,
     pub(crate) _repo_events: Subscription,
     pub(crate) _appearance: Subscription,
@@ -118,6 +128,7 @@ impl ZapretHub {
         tray_state: Arc<Mutex<TrayState>>,
         tray_available: Arc<AtomicBool>,
         tray_updates: async_channel::Sender<()>,
+        watchdog: Watchdog,
     ) -> Self {
         let theme = ThemePreference::initial();
         Theme::change(theme_mode(theme, window), Some(window), cx);
@@ -167,12 +178,22 @@ impl ZapretHub {
             traffic.push(TrafficPoint::default());
         }
 
-        let engine = Engine::discover();
+        let engine_path = settings.engine_path.as_deref().map(expand_user_path);
+        let strategies_path = settings.strategies_path.as_deref().map(expand_user_path);
+        let log_dir = settings.log_dir.as_deref().map(expand_user_path);
+        watchdog.set_path(watchdog_log_path_for(log_dir.as_deref()));
+
+        let engine = Engine::discover_with(engine_path.as_deref());
         let bundled_strategies = load_strategies(&engine.strategy_dir());
         let cached_repo = strategy_repo_dir(&strategy_cache_root(), DEFAULT_STRATEGY_REPO);
         let repository_strategies = load_strategies(&strategy_repo_search_dir(&cached_repo));
-        let strategies = merge_strategies_for_platform(
+        let custom_strategies = strategies_path
+            .as_deref()
+            .map(load_custom_strategies)
+            .unwrap_or_default();
+        let strategies = merge_custom_strategies(
             engine.platform,
+            custom_strategies,
             bundled_strategies.clone(),
             repository_strategies,
         );
@@ -226,6 +247,30 @@ impl ZapretHub {
 
         let repo_url =
             cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_STRATEGY_REPO));
+        let engine_path_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(
+                engine_path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+        });
+        let strategies_path_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(
+                strategies_path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+        });
+        let log_dir_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(
+                log_dir
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+        });
         let repo_events = cx.subscribe(&repo_url, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.load_strategies_from_repo(cx);
@@ -266,6 +311,10 @@ impl ZapretHub {
 
                 if this
                     .update(cx, |view, cx| {
+                        let active = status.active;
+                        let service = view.engine.service.clone();
+                        view.connection_watch
+                            .observe_service(&view.watchdog, active, &service);
                         view.status = status;
                         view.active_strategy = read_active_strategy(&view.engine, &view.strategies);
                         if let Some(point) = point {
@@ -295,6 +344,12 @@ impl ZapretHub {
             bundled_strategies,
             selected_strategy: None,
             repo_url,
+            engine_path,
+            strategies_path,
+            log_dir,
+            engine_path_input,
+            strategies_path_input,
+            log_dir_input,
             service_busy: false,
             service_notice: None,
             install_state,
@@ -311,6 +366,8 @@ impl ZapretHub {
             sandbox_checks: HashMap::new(),
             sandbox_probes: HashMap::new(),
             sandbox_busy: false,
+            sandbox_cancel: CancelToken::new(),
+            sandbox_generation: 0,
             sandbox_notice: None,
             check_modal: None,
             apply_busy: false,
@@ -356,6 +413,8 @@ impl ZapretHub {
             tray_state,
             tray_updates,
             hidden_workspace,
+            watchdog,
+            connection_watch: ConnectionWatch::new(),
             window_handle: window.window_handle(),
             _repo_events: repo_events,
             _appearance: appearance,
