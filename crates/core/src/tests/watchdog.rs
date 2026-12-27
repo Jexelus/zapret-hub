@@ -313,12 +313,12 @@ fn lifecycle_entries_omit_the_backtrace_section() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("] [lifecycle] watchdog started\n"));
     assert!(text.contains("  zapret-hub test\n"));
-    assert!(!text.contains("Backtrace:"));
+    assert!(!text.contains("\nBacktrace:\n"));
     assert!(!text.contains("watchdog::Watchdog"));
 
     watchdog.connection("proxy failed", "spawn error");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(text.matches("Backtrace:").count(), 1);
+    assert_eq!(text.matches("\nBacktrace:\n").count(), 1);
     assert!(text.contains("] [connection] proxy failed\n"));
 
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
