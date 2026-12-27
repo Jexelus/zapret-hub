@@ -1,4 +1,16 @@
-## zapret-hub 0.4.9
+## zapret-hub 0.4.10
+
+### Fixed
+
+- The bundled `tg-ws-proxy` executable is now recognized by the proxy
+  liveness check. Previously only the Python module (`-m proxy.tg_ws_proxy`)
+  was detected, so an already running binary proxy adopted at startup was
+  reported as lost two seconds later and written to the watchdog log as
+  `telegram proxy connection lost`. Stopping an adopted binary proxy now also
+  waits for the process to exit correctly.
+- Changing the Telegram proxy settings while it is running now stops the old
+  instance before replacing its configuration, so the stop check matches the
+  running port and secret.
 
 ### Watchdog log
 
@@ -48,14 +60,14 @@ A leading `~` is expanded to the home directory. **Apply** saves the path,
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.9-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.10-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.9-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.10-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-bin-0.4.9-1-x86_64.pkg.tar.zst` — Arch Linux package (also
+- `zapret-hub-bin-0.4.10-1-x86_64.pkg.tar.zst` — Arch Linux package (also
   available through the pacman repository).
-- `zapret-hub-0.4.9-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.9-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.10-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.10-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 
