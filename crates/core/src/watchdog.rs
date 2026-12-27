@@ -133,17 +133,20 @@ impl Watchdog {
 
     /// Appends a timestamped entry with the full backtrace of the caller.
     ///
-    /// Entries older than a week are pruned before the new entry is appended.
+    /// Lifecycle entries are informational and omit the backtrace section;
+    /// error entries capture and include one. Entries older than a week are
+    /// pruned before the new entry is appended.
     pub fn record(&self, kind: WatchdogKind, context: &str, detail: &str) -> std::io::Result<()> {
         let now = SystemTime::now();
-        let backtrace = Backtrace::force_capture().to_string();
+        let backtrace =
+            (kind != WatchdogKind::Lifecycle).then(|| Backtrace::force_capture().to_string());
         let path = self.path();
         let _guard = lock_log();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let _ = prune_watchdog_log(&path, now, WATCHDOG_RETENTION);
-        let entry = format_watchdog_entry(now, kind, context, detail, &backtrace);
+        let entry = format_watchdog_entry_inner(now, kind, context, detail, backtrace.as_deref());
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -160,7 +163,7 @@ impl Watchdog {
         prune_watchdog_log(&path, now, WATCHDOG_RETENTION)
     }
 
-    /// Records an informational lifecycle entry.
+    /// Records an informational lifecycle entry without a backtrace.
     pub fn lifecycle(&self, context: &str, detail: &str) {
         let _ = self.record(WatchdogKind::Lifecycle, context, detail);
     }
@@ -188,6 +191,17 @@ pub fn format_watchdog_entry(
     detail: &str,
     backtrace: &str,
 ) -> String {
+    format_watchdog_entry_inner(timestamp, kind, context, detail, Some(backtrace))
+}
+
+/// Shared formatter; `None` omits the backtrace section for lifecycle entries.
+fn format_watchdog_entry_inner(
+    timestamp: SystemTime,
+    kind: WatchdogKind,
+    context: &str,
+    detail: &str,
+    backtrace: Option<&str>,
+) -> String {
     let mut entry = format!(
         "[{}] [{}] {}\n",
         format_watchdog_timestamp(timestamp),
@@ -202,15 +216,17 @@ pub fn format_watchdog_entry(
             entry.push('\n');
         }
     }
-    entry.push_str("Backtrace:\n");
-    let frames = backtrace.trim_end();
-    if frames.is_empty() {
-        entry.push_str("  unavailable\n");
-    } else {
-        for line in frames.lines() {
-            entry.push_str("  ");
-            entry.push_str(line);
-            entry.push('\n');
+    if let Some(backtrace) = backtrace {
+        entry.push_str("Backtrace:\n");
+        let frames = backtrace.trim_end();
+        if frames.is_empty() {
+            entry.push_str("  unavailable\n");
+        } else {
+            for line in frames.lines() {
+                entry.push_str("  ");
+                entry.push_str(line);
+                entry.push('\n');
+            }
         }
     }
     entry

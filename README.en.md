@@ -416,9 +416,10 @@ not open a modal; its per-card counters are updated as the batch progresses.
 Connection and check failures are written to `/tmp/zapret-hub/watchdog.log`
 (`%TEMP%\zapret-hub\watchdog.log` on Windows; the folder can be changed in
 **Settings → Paths**). Every entry has a UTC timestamp,
-a kind (`connection`, `check`, `panic` or `lifecycle`), context, details (stderr
-or the error message) and the full backtrace captured at the moment of the
-failure; symbols are kept in release builds so frame names stay readable.
+a kind (`connection`, `check`, `panic` or `lifecycle`), context and details
+(stderr or the error message). Error entries also carry the full backtrace
+captured at the moment of the failure, while informational `lifecycle` entries
+omit it; symbols are kept in release builds so frame names stay readable.
 Recorded events include:
 
 - connection losses: the service disappearing between polls, an unexpected
