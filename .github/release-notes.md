@@ -1,4 +1,4 @@
-## zapret-hub 0.4.10
+## zapret-hub 0.4.11
 
 ### Fixed
 
@@ -11,14 +11,18 @@
 - Changing the Telegram proxy settings while it is running now stops the old
   instance before replacing its configuration, so the stop check matches the
   running port and secret.
+- Informational `lifecycle` watchdog entries (such as `watchdog started` and
+  log-directory changes) no longer include a full backtrace. Error entries
+  (`connection`, `check`, `panic`) still capture one.
 
 ### Watchdog log
 
 Connection, strategy check, panic and lifecycle errors are now written to
 `/tmp/zapret-hub/watchdog.log` (`%TEMP%\zapret-hub\watchdog.log` on Windows).
 Each entry contains the UTC time, the kind (`connection`, `check`, `panic` or
-`lifecycle`), a context, the error details and a full backtrace captured at the
-moment of the failure. Release builds keep their symbols so backtraces contain
+`lifecycle`), a context and the error details; error entries also include a
+full backtrace captured at the moment of the failure, while `lifecycle` entries
+omit it. Release builds keep their symbols so backtraces contain
 function names. Entries older than seven days are removed automatically, whole
 blocks together with their backtraces.
 
@@ -60,14 +64,14 @@ A leading `~` is expanded to the home directory. **Apply** saves the path,
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.10-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.11-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.10-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.11-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-bin-0.4.10-1-x86_64.pkg.tar.zst` — Arch Linux package (also
+- `zapret-hub-bin-0.4.11-1-x86_64.pkg.tar.zst` — Arch Linux package (also
   available through the pacman repository).
-- `zapret-hub-0.4.10-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.10-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.11-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.11-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 
