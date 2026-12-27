@@ -1,31 +1,61 @@
-## zapret-hub 0.4.8
+## zapret-hub 0.4.9
 
-### Russian interface
+### Watchdog log
 
-The interface is now available in Russian as well as English. Switch between
-**English** and **Русский** in **Settings → Language** (in Russian:
-**Настройки → Язык**). The choice applies immediately to the window and the
-system tray menu and is saved as `language = en` or `language = ru` in the
-settings file. English remains the default.
+Connection, strategy check, panic and lifecycle errors are now written to
+`/tmp/zapret-hub/watchdog.log` (`%TEMP%\zapret-hub\watchdog.log` on Windows).
+Each entry contains the UTC time, the kind (`connection`, `check`, `panic` or
+`lifecycle`), a context, the error details and a full backtrace captured at the
+moment of the failure. Release builds keep their symbols so backtraces contain
+function names. Entries older than seven days are removed automatically, whole
+blocks together with their backtraces.
 
-Translated: tabs and page headings, settings, the engine dashboard and service
-controls, target checks, strategies, host lists, the Telegram proxy tab and its
-notices, the strategy check modal and the tray menu. Technical tokens such as
-`nfqws2`, `winws2.exe`, protocol labels `HTTP`/`TLS1.2`/`TLS1.3`, paths and
-commands are left unchanged.
+The watchdog records unexpected service drops between status polls, service and
+Telegram proxy start/stop failures, proxy crashes, failed target probes, failed
+strategy checks or installs, and repository or engine load errors. Actions you
+start yourself (stopping or restarting the service, applying a strategy) do not
+produce false "connection lost" entries.
+
+### Cancellable strategy checks
+
+Checks can now be cancelled, both for a single preset and for the whole series.
+While a check is running, **Check** on the card turns into **Cancel**, the check
+modal shows **Cancel check**, and **Check all** gets a **Cancel** button next to
+it. Completed presets keep their results and unfinished ones are marked as
+cancelled. On Linux the check script receives `SIGTERM`, so its cleanup trap
+removes the network namespace, the nftables rules and `nfqws2`. On Windows the
+elevated script cannot be stopped from outside and finishes by restoring the
+service while the interface already shows the cancellation.
+
+### Custom locations in Settings → Paths
+
+**Settings → Paths** now shows the full watchdog log file path and lets you set:
+
+- **Custom engine folder** — an engine directory with `engine.conf` or a root
+  containing engine folders; it is searched first and the default locations
+  remain as fallbacks. Saved as `engine_path`.
+- **Custom strategies folder** — a folder with `*.strategy` files or a
+  repository with a `strategies/` subfolder. Custom presets take priority over
+  bundled and repository presets. Saved as `strategies_path`.
+- **Logs folder** — the folder for `watchdog.log`; changing it moves the
+  watchdog, including the panic hook, to `<folder>/watchdog.log`. Saved as
+  `log_dir`.
+
+A leading `~` is expanded to the home directory. **Apply** saves the path,
+**Auto** or an empty field returns to the automatic choice.
 
 ### Downloads
 
 - `zapret-hub.exe` — recommended for Windows: standalone executable, no folders
   required. Engines are downloaded from the **Download engine** button.
-- `zapret-hub-0.4.8-windows-x86_64.zip` — offline bundle with `engines/`
+- `zapret-hub-0.4.9-windows-x86_64.zip` — offline bundle with `engines/`
   already inside; use it when the target machine has no internet access.
-- `zapret-hub-0.4.8-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
+- `zapret-hub-0.4.9-linux-x86_64.tar.gz` — Linux build with `engines/`; it can
   also run with the engine folder removed and download the bundle in-app.
-- `zapret-hub-bin-0.4.8-1-x86_64.pkg.tar.zst` — Arch Linux package (also
+- `zapret-hub-bin-0.4.9-1-x86_64.pkg.tar.zst` — Arch Linux package (also
   available through the pacman repository).
-- `zapret-hub-0.4.8-engines-windows-x86_64.zip` and
-  `zapret-hub-0.4.8-engines-linux-x86_64.tar.gz` — the engine bundles the app
+- `zapret-hub-0.4.9-engines-windows-x86_64.zip` and
+  `zapret-hub-0.4.9-engines-linux-x86_64.tar.gz` — the engine bundles the app
   downloads automatically. Manual download is only needed for mirrors.
 - `.sha256` files are provided for every archive and executable.
 
@@ -39,9 +69,10 @@ commands are left unchanged.
 3. Press **Install service**. On Windows the engine is copied to
    `C:\ProgramData\zapret`; on Linux to `/opt/zapret2`. The service keeps
    working even if the temporary folder is cleaned later.
-4. **Settings → Paths** opens the engine or strategies folder in the file
-   manager. **Settings → Startup** controls autostart for the app and the
-   Telegram proxy. **Settings → Language** switches the interface language.
+4. **Settings → Paths** opens the engine, strategies or watchdog log folder in
+   the file manager and lets you choose custom locations. **Settings → Startup**
+   controls autostart for the app and the Telegram proxy. **Settings → Language**
+   switches the interface language.
 
 ### Notes
 
